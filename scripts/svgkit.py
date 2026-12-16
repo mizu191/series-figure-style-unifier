@@ -218,6 +218,8 @@ def read_svg_figure(path):
         "panel": "",
         "caption": "",
         "legend": [],
+        "extra_texts": [],
+        "links": [],
         "all_fills": [],
         "all_stroke_widths": [],
     }
@@ -281,6 +283,7 @@ def read_svg_figure(path):
             fig["legend"].append(txt)
 
     # collect nodes: <g class="node node-<type>"> or <g data-object-type=...>
+    node_groups = []
     for g in root.iter():
         if local_tag(g.tag) != "g":
             continue
@@ -329,20 +332,71 @@ def read_svg_figure(path):
             sfill = color_key(elem_attr(shape, "fill", "#ffffff"))
             sstroke = color_key(elem_attr(shape, "stroke", None))
             ssw = parse_len(elem_attr(shape, "stroke-width"), 0)
-        # label fallback: inner <text>
+        # labels: all inner <text> content (verbatim), first non-empty is primary
+        inner_texts = []
+        for child in g.iter():
+            if local_tag(child.tag) == "text":
+                txt = text_content(child).strip()
+                if txt:
+                    inner_texts.append(txt)
         if label is None:
-            for child in g.iter():
-                if local_tag(child.tag) == "text":
-                    label = text_content(child).strip()
-                    break
+            label = inner_texts[0] if inner_texts else ""
         fig["nodes"].append({
             "node_id": node_id,
             "object_type": otype,
             "label": label or "",
+            "labels": inner_texts,
             "asset": asset,
             "kind": shape_kind,
             "x": sx, "y": sy, "w": sw, "h": sh, "rx": srx,
             "fill": sfill, "stroke": sstroke, "stroke_width": ssw,
+        })
+        node_groups.append(g)
+
+    # links: shape elements outside node groups / legend / canvas background
+    def _in_node_group(el):
+        for ng in node_groups:
+            if el is ng:
+                continue
+            for d in ng.iter():
+                if d is el:
+                    return True
+        return False
+
+    for el in root.iter():
+        t = local_tag(el.tag)
+        if t not in ("line", "path", "polyline", "polygon"):
+            continue
+        if _in_node_group(el):
+            continue
+        cls = elem_attr(el, "class", "") or ""
+        if "legend" in cls or "swatch" in cls or "bg" in cls or "canvas" in cls:
+            continue
+        # skip full-canvas background rects/paths
+        fig["links"].append({
+            "kind": t,
+            "attrs": {k: v for k, v in el.attrib.items()},
+        })
+
+    # extra texts: text elements outside node groups and not classified
+    classified = {"panel-label", "figure-title", "legend-text", "figure-caption"}
+    for t in text_elems:
+        cls = elem_attr(t, "class", "") or ""
+        if cls in classified or "title" in cls or "panel" in cls or "caption" in cls or "legend" in cls:
+            continue
+        if _in_node_group(t):
+            continue
+        txt = text_content(t).strip()
+        if not txt:
+            continue
+        fig["extra_texts"].append({
+            "x": parse_len(elem_attr(t, "x"), 0),
+            "y": parse_len(elem_attr(t, "y"), 0),
+            "text": txt,
+            "class": cls,
+            "font_size": parse_len(elem_attr(t, "font-size"), 0),
+            "text_anchor": elem_attr(t, "text-anchor", "start"),
+            "font_weight": elem_attr(t, "font-weight", ""),
         })
 
     # orientation
@@ -516,6 +570,13 @@ def render_figure(fig, style, icons, object_type_colors):
     H = float(canvas.get("height", 420))
     bg = canvas.get("background", "#ffffff")
 
+    # preserve per-figure orientation: swap the unified canvas to match the source
+    src_orient = fig.get("orientation")
+    if src_orient == "portrait" and W > H:
+        W, H = H, W
+    elif src_orient == "landscape" and W < H:
+        W, H = H, W
+
     fs_title = float(levels.get("figure_title", 15))
     fs_panel = float(levels.get("panel_label", 13))
     fs_label = float(levels.get("node_label", 11))
@@ -616,12 +677,20 @@ def render_figure(fig, style, icons, object_type_colors):
             parts.append('<use href="#icon-%s" xlink:href="#icon-%s" x="%s" y="%s" '
                          'width="%s" height="%s" color="%s"/>'
                          % (_esc(asset), _esc(asset), ix, iy, isz, isz, ink))
-        # label
-        if label:
+        # labels: preserve every inner text verbatim (multi-line nodes)
+        all_labels = list(nd.get("labels") or [])
+        if label and (not all_labels or all_labels[0] != label):
+            all_labels.insert(0, label)
+        if not all_labels:
+            all_labels = [label] if label else []
+        for li, lb in enumerate(all_labels):
+            if not lb:
+                continue
+            ly = y + h * label_base + li * fs_label * 1.25
             parts.append('<text class="node-label" x="%s" y="%s" '
                          'text-anchor="middle" font-family="%s" font-size="%s" '
                          'fill="%s">%s</text>'
-                         % (cx, y + h * label_base, family, fs_label, ink, _esc(label)))
+                         % (cx, ly, family, fs_label, ink, _esc(lb)))
         parts.append("</g>")
         scene_nodes.append({
             "kind": kind, "x": x, "y": y, "w": w, "h": h, "rx": rr,
@@ -630,6 +699,40 @@ def render_figure(fig, style, icons, object_type_colors):
             "icon": icon,
         })
     parts.append("</g>")
+
+    # links / connectors: preserve geometry verbatim, unify stroke only
+    if fig.get("links"):
+        parts.append('<g class="links">')
+        for ln in fig["links"]:
+            kind = ln["kind"]
+            attrs = dict(ln["attrs"])
+            attrs.pop("stroke", None)
+            attrs.pop("stroke-width", None)
+            attrs.pop("fill", None)
+            attrs.pop("style", None)
+            attr_str = " ".join('%s="%s"' % (k, _esc(v)) for k, v in attrs.items()
+                                if v is not None)
+            if kind == "line":
+                parts.append('<line %s fill="none" stroke="%s" stroke-width="%s"/>'
+                             % (attr_str, ink, sw))
+            elif kind in ("polyline", "polygon"):
+                parts.append('<%s %s fill="none" stroke="%s" stroke-width="%s"/>'
+                             % (kind, attr_str, ink, sw))
+            else:
+                parts.append('<path %s fill="none" stroke="%s" stroke-width="%s"/>'
+                             % (attr_str, ink, sw))
+        parts.append("</g>")
+
+    # extra (unclassified) texts: preserve content + position, unify font
+    if fig.get("extra_texts"):
+        parts.append('<g class="annotations">')
+        for t in fig["extra_texts"]:
+            anchor = t.get("text_anchor") or "start"
+            parts.append('<text class="annotation" x="%s" y="%s" text-anchor="%s" '
+                         'font-family="%s" font-size="%s" fill="%s">%s</text>'
+                         % (t["x"], t["y"], anchor, family, fs_caption, ink,
+                            _esc(t["text"])))
+        parts.append("</g>")
 
     # footer: legend (all series types) + caption
     parts.append('<g class="foot">')
@@ -990,6 +1093,17 @@ def _search_files(input_dir, names, exts=(".svg",)):
     return found
 
 
+def _item_path(item):
+    """Normalize a figures/assets list entry to a path string."""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        for k in ("file", "path", "name", "filename", "src"):
+            if item.get(k):
+                return str(item[k])
+    return ""
+
+
 def ingest(input_dir):
     """Read /input into a case model. Never raises; records problems instead."""
     report = {"input_dir": input_dir, "looked_in": [], "files": {}, "problems": []}
@@ -1015,12 +1129,23 @@ def ingest(input_dir):
     figures = case.get("figures") or []
     if isinstance(figures, str):
         figures = [figures]
+    # normalize figures entries (may be str filenames or {file/name} dicts)
+    figures = [_item_path(f) for f in figures]
+
     assets = case.get("assets") or []
     if isinstance(assets, str):
         assets = [assets]
+    assets = [_item_path(a) for a in assets]
+
     asset_count = case.get("asset_count", None)
     if asset_count is None:
         asset_count = case.get("assets_count", None)
+    if asset_count is not None:
+        try:
+            asset_count = int(asset_count)
+        except (TypeError, ValueError):
+            asset_count = None
+
     preserve = case.get("preserve") or []
     output_contract = case.get("output_contract") or []
     style_ref = case.get("style") or case.get("style_file") or case.get("style_spec")

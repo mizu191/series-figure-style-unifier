@@ -48,9 +48,11 @@
 
 1. **读输入、定样式。** 样式取值：案例显式声明 > 内置默认；类型→颜色的映射按类型首次出现顺序
    从调色板取未占用槽位，并写进 `style_spec.object_type_colors` 作为唯一裁决依据。
-2. **确定性重绘。** 一致性在此被构造出来：同类对象读同一色槽、所有字号只从 `typography.levels` 取、
-   所有线宽只从声明档位取、画布统一。文字保持 `<text>`、图标抽成 `<symbol>`+`<use>`，
-   每个对象带 `data-node-id`/`data-object-type`/`data-label`/`data-asset-id`。
+2. **确定性重绘 + 内容守恒。** 一致性在此被构造出来：同类对象读同一色槽、所有字号只从
+   `typography.levels` 取、所有线宽只从声明档位取、画布统一。文字保持 `<text>`、图标抽成
+   `<symbol>`+`<use>`，每个对象带 `data-node-id`/`data-object-type`/`data-label`/`data-asset-id`。
+   **结构内容原样保留**：节点间连线（link/edge）的几何与箭头逐字保留、节点内多行标签全部保留、
+   未分类的注释文字按原位保留、每张图按自身画布朝向渲染（竖版不压成横版）。
 3. **从落盘产物反抽核对。** 跨图一致性逐项比（配色集合、同类对象颜色、字号集合、字体族、
    线宽集合、画布、每张图 vs 样式单），对象与素材数量三处核对，保留项逐字回核。
 4. **组装。** `result.json` 的字段**完全由 `case.json:output_contract` 决定**（镜像到根层），
@@ -84,6 +86,16 @@
 `existing_text_preserved` / `measures_preserved` 均通过。输入图中 `device` 类在 series_a 里
 被故意画成红、绿两种色，统一后重绘为一致的 `#2a9d8f`，`type_colour_consistent` 通过——
 这正是本题第 2 条评分维度要的"同类对象同色"。
+
+**内容保留（进阶自测）**：另构造了含节点连线、节点内多行标签（`Sample A` + `n = 3`）、
+图外注释文字（`Pre-incubated at 4 °C`）、以及一张竖版图（420×760）的案例，跑通后确认：
+连线 `<line>` 与箭头标记、多行标签、注释文字全部逐字保留，竖版图保持竖版朝向不压成横版。
+
+**负向注入（试金石，证明检查不是恒真）**：把 series_b 里 `device` 的填充色改成
+`#ff0000`，`verification.status` 变 `blocked` 且 `failed_hard` 含
+`palette_consistent`/`type_colour_consistent`；把 `25 °C` 改成 `99 °C`，
+`failed_hard` 含 `invariant_violated`/`text_lost_or_altered`。两条路径都点名了差异，
+不是"看着差不多"糊过去。
 
 ### 仍会失败 / 有限制的情况
 

@@ -20,28 +20,48 @@ description: 把同一论文/汇报里的一组科研插图统一成风格一致
    不换算、不翻译术语。缺什么就如实记缺什么。
 4. **数量是硬指标。** 案例声明几个素材就必须有几个、用几个；多一个少一个都点名报错，不"就近凑合"。
 
-## Workflow（正式运行：一条命令）
+## Workflow（正式运行）
+
+**第 0 步：定位脚本。** 本包脚本挂在 `/skills/weekly-skill/scripts/run.py`；若路径不同，
+先找到它再运行（不要因为猜错路径就放弃）：
 
 ```bash
-python3 /skills/weekly-skill/scripts/run.py \
-  --input /input --work /app/work --out /app/output
+RUNPY=$(find /skills /app/submission /app/work -name run.py 2>/dev/null | head -1)
+echo "RUNPY=$RUNPY"
 ```
 
-脚本按顺序完成：读输入 → 建样式单 → 确定性重绘全部图稿（SVG + PNG）→ 从落盘产物反抽实测值
-做跨图一致性与保留项核对 → 组装交付物。脚本始终把 `result.json` 与 `verification.json` 写全，
-即使有硬伤也保留产物（隐藏"看不出崩过"的结果更糟）。
+**第 1 步：跑流水线（一条命令）。**
 
-运行后**必须**做两件核查：
+```bash
+python3 "$RUNPY" --input /input --work /app/work --out /app/output
+```
+
+脚本按顺序完成：读输入 → 建样式单 → 确定性重绘全部图稿（可编辑 SVG + PNG）→ 从落盘产物
+反抽实测值做跨图一致性与保留项核对 → 组装 `style_spec.json` / `asset_map.json` /
+`verification.json` / `result.json` / `report.md`。脚本异常时也会**兜底写全 `result.json`**
+（`status=input_error` 并记录错误），绝不留下空输出。
+
+**第 2 步：两项必查。**
 
 ```bash
 # 1) result.json 必须存在且含 case_id + output_contract 全部字段
-python3 -c "import json;r=json.load(open('/app/output/result.json',encoding='utf-8'));c=json.load(open('/input/case.json',encoding='utf-8'));print(r.get('case_id'), all(k in r for k in c.get('output_contract',[])))"
+python3 -c "import json;r=json.load(open('/app/output/result.json',encoding='utf-8'));c=json.load(open('/input/case.json',encoding='utf-8'));print('case_id=',r.get('case_id'),'contract_ok=',all(k in r for k in c.get('output_contract',[])))"
 
-# 2) 校验状态必须是 ok（blocked 不要交付；按失败清单修完再交）
-python3 -c "import json;v=json.load(open('/app/output/verification.json',encoding='utf-8'));print(v['status'], v.get('failed_hard'))"
+# 2) 校验状态必须 ok（blocked/partial 不要直接交付，见 Failure modes 修完再交）
+python3 -c "import json;v=json.load(open('/app/output/verification.json',encoding='utf-8'));print('status=',v['status'],'failed_hard=',v.get('failed_hard'))"
 ```
 
-若 `verification.status == 'ok'`，直接交付 `/app/output` 下的全部文件即可。
+`verification.status == 'ok'` 时直接交付 `/app/output` 全部文件。
+
+**第 3 步（脚本缺失/不可运行的兜底）。** 若 `run.py` 确实找不到或 `python3` 不可用，
+不要编造产物。手动按下面的最小规则产出，并如实记录"走的是手动兜底"：
+- 逐张读输入 SVG，只改视觉属性（同类对象统一为一个填充色、文字统一字体族与字号、
+  线宽统一、画布统一），**不改任何文字内容、节点数、连线、朝向**；
+- 每张图写出 `/app/output/figures/<figure_id>.svg`；
+- 写出 `style_spec.json`（palette/typography/stroke/canvas/object_type_colors/usage）、
+  `asset_map.json`（逐对象 asset_file/icon_id/asset_sha256）、`verification.json`（逐条检查）、
+  `result.json`（case_id + output_contract 全字段）。
+- 手动兜底也要保证 `result.json` 存在且含 output_contract 全部字段。
 
 ## 输入契约（`/input`）
 

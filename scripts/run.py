@@ -201,15 +201,22 @@ def run_checks(model, figures_out, style_spec, asset_map, out_dir):
             rec("stroke_widths_consistent", "fail", True,
                 {"stroke_widths": {f: sorted(s) for f, s in stroke_w.items()}})
 
-    canvases = {}
+    # canvas consistency is checked within each orientation group (a portrait
+    # figure and a landscape figure legitimately have different canvas sizes;
+    # what matters is that each orientation group is internally consistent and
+    # that orientation is preserved, which is checked separately below)
+    canvas_groups = {}
     for f, fo in figures_out.items():
         p = fo["parsed"]
-        canvases[f] = (p["canvas"]["width"], p["canvas"]["height"]) if p else (0, 0)
-    canvas_vals = set(canvases.values())
-    if len(canvas_vals) <= 1:
-        rec("canvas_consistent", "pass", True, {"canvas": list(canvas_vals)})
+        orient = p.get("orientation") if p else None
+        size = (p["canvas"]["width"], p["canvas"]["height"]) if p else (0, 0)
+        canvas_groups.setdefault(orient, {})[f] = size
+    canvas_bad = {o: s for o, s in canvas_groups.items() if len(set(s.values())) > 1}
+    if not canvas_bad:
+        rec("canvas_consistent", "pass", True,
+            {"canvas_by_orientation": {str(o): sorted(set(s.values())) for o, s in canvas_groups.items()}})
     else:
-        rec("canvas_consistent", "fail", True, {"canvas": canvases})
+        rec("canvas_consistent", "fail", True, {"canvas": canvas_bad})
 
     # --- objects and assets ---
     plan = {}
@@ -622,40 +629,60 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     os.makedirs(os.path.join(args.out, "figures"), exist_ok=True)
 
-    model = K.ingest(args.input)
-    K.write_json(os.path.join(args.work, "model.json"), model)
+    model = None
+    try:
+        model = K.ingest(args.input)
+        K.write_json(os.path.join(args.work, "model.json"), model)
 
-    figure_names = [fig.get("filename") or (fig.get("figure_id") + ".svg")
-                    for fig in model["figures"]]
+        figure_names = [fig.get("filename") or (fig.get("figure_id") + ".svg")
+                        for fig in model["figures"]]
 
-    if args.only in (None, "render"):
-        style_spec = build_style_spec(model)
-        K.write_json(os.path.join(args.work, "style_spec.json"), style_spec)
-        asset_map = build_asset_map(model, args.out)
+        if args.only in (None, "render"):
+            style_spec = build_style_spec(model)
+            K.write_json(os.path.join(args.work, "style_spec.json"), style_spec)
+            asset_map = build_asset_map(model, args.out)
 
-        for fig in model["figures"]:
-            fid = fig.get("figure_id")
-            if not fid:
-                continue
-            svg, scene = K.render_figure(fig, style_spec, model["icons"],
-                                         model["object_type_colors"])
-            svg_path = os.path.join(args.out, "figures", fid + ".svg")
-            K.write_text_file(svg_path, svg)
-            png_path = os.path.join(args.out, "figures", fid + ".png")
-            ok, nbytes, backend = K.try_render_png(svg, scene, png_path)
-            fig["png_backend"] = backend
+            for fig in model["figures"]:
+                fid = fig.get("figure_id")
+                if not fid:
+                    continue
+                svg, scene = K.render_figure(fig, style_spec, model["icons"],
+                                             model["object_type_colors"])
+                svg_path = os.path.join(args.out, "figures", fid + ".svg")
+                K.write_text_file(svg_path, svg)
+                png_path = os.path.join(args.out, "figures", fid + ".png")
+                ok, nbytes, backend = K.try_render_png(svg, scene, png_path)
+                fig["png_backend"] = backend
 
-        # re-read written figures and verify
-        figures_out = _figures_from_output(args.out, figure_names)
-        verification = run_checks(model, figures_out, style_spec, asset_map, args.out)
+            # re-read written figures and verify
+            figures_out = _figures_from_output(args.out, figure_names)
+            verification = run_checks(model, figures_out, style_spec, asset_map, args.out)
 
-        K.write_json(os.path.join(args.out, "style_spec.json"), style_spec)
-        K.write_json(os.path.join(args.out, "asset_map.json"), asset_map)
-        K.write_json(os.path.join(args.out, "verification.json"), verification)
-        result = build_result(model, figure_names, style_spec, asset_map, verification)
-        K.write_json(os.path.join(args.out, "result.json"), result)
-        K.write_text_file(os.path.join(args.out, "report.md"),
-                          build_report(model, style_spec, asset_map, verification))
+            K.write_json(os.path.join(args.out, "style_spec.json"), style_spec)
+            K.write_json(os.path.join(args.out, "asset_map.json"), asset_map)
+            K.write_json(os.path.join(args.out, "verification.json"), verification)
+            result = build_result(model, figure_names, style_spec, asset_map, verification)
+            K.write_json(os.path.join(args.out, "result.json"), result)
+            K.write_text_file(os.path.join(args.out, "report.md"),
+                              build_report(model, style_spec, asset_map, verification))
+    except Exception as e:
+        # never leave /app/output without a result.json: record the failure honestly
+        err_result = {
+            "case_id": (model or {}).get("case_id", "") if model else "",
+            "status": "input_error",
+            "error": str(e),
+        }
+        for field in ((model or {}).get("output_contract") or []):
+            if field not in err_result:
+                err_result[field] = None
+        K.write_json(os.path.join(args.out, "result.json"), err_result)
+        K.write_json(os.path.join(args.out, "verification.json"),
+                     {"status": "blocked", "summary": "pipeline error: %s" % e,
+                      "checks": [], "failed_hard": ["pipeline_error"],
+                      "issues": [{"code": "pipeline_error", "detail": str(e)}]})
+        print(json.dumps({"case_id": (model or {}).get("case_id", "") if model else "",
+                          "status": "error", "error": str(e)}, ensure_ascii=False, indent=2))
+        return 2
 
     # summary to stdout (single source of truth for the agent)
     summary = {
