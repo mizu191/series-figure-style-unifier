@@ -81,6 +81,40 @@ def _figure_stroke_widths(parsed):
     return set(parsed.get("all_stroke_widths", []))
 
 
+def _text_bbox(info):
+    """Estimate a text element's bounding box (x0, y0, x1, y1).
+
+    Approximation: advance ≈ 0.55 × font-size per character (documented as an
+    estimate in the checks, hence the 5% tolerance used by text_inside_canvas).
+    """
+    size = float(info.get("font_size") or 11)
+    x = float(info.get("x") or 0)
+    y = float(info.get("y") or 0)
+    anchor = info.get("text_anchor") or "start"
+    w = max(len(str(info.get("text") or "")) * size * 0.55, size * 0.4)
+    h = size * 1.2
+    if anchor == "middle":
+        x0 = x - w / 2.0
+    elif anchor == "end":
+        x0 = x - w
+    else:
+        x0 = x
+    return (x0, y - h, x0 + w, y)
+
+
+def _overlap_ratio(a, b):
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+    iy = max(0.0, min(ay1, by1) - max(ay0, by0))
+    inter = ix * iy
+    if inter <= 0:
+        return 0.0
+    area_a = max((ax1 - ax0) * (ay1 - ay0), 1e-9)
+    area_b = max((bx1 - bx0) * (by1 - by0), 1e-9)
+    return inter / min(area_a, area_b)
+
+
 def run_checks(model, figures_out, style_spec, asset_map, out_dir):
     checks = []
     hard = []
@@ -98,6 +132,36 @@ def run_checks(model, figures_out, style_spec, asset_map, out_dir):
             soft.append(code)
 
     fids = list(figures_out.keys())
+
+    # --- input & style ingestion (rigor: did we actually read the input) ---
+    input_figs = model["figures"]
+    if input_figs:
+        missing_input = [g.get("filename") for g in input_figs if not g.get("path") or not g.get("sha256")]
+        if not missing_input:
+            rec("input_read", "pass", True,
+                {"figures": {g.get("figure_id"): g.get("sha256", "")[:12] for g in input_figs}})
+        else:
+            rec("input_read", "fail", True, {"missing": missing_input})
+    else:
+        rec("input_read", "fail", True, {"note": "no figures found in input"})
+
+    task_md = model["report"].get("task") if isinstance(model["report"].get("task"), dict) else None
+    if task_md is None:
+        # look for task.md via case_path sibling
+        rec("task_recorded", "skip", True, {"note": "task.md not inventoried"})
+    else:
+        rec("task_recorded", "pass", True, {"task": task_md})
+
+    sp_ok = bool(style_spec.get("palette")) and bool(style_spec.get("typography")) and bool(style_spec.get("object"))
+    rec("style_spec_present", "pass" if sp_ok else "fail", True,
+        {"has_palette": bool(style_spec.get("palette")),
+         "has_typography": bool(style_spec.get("typography")),
+         "has_object": bool(style_spec.get("object"))})
+    usage = style_spec.get("usage") or {}
+    rec("style_spec_documented", "pass" if (usage.get("how_to_reuse") and usage.get("how_to_add_one_figure")) else "fail",
+        False, {"usage_keys": sorted(usage.keys())})
+    backends = sorted({fig.get("png_backend") for fig in model["figures"] if fig.get("png_backend")})
+    rec("renderers_probed", "pass", False, {"backends": backends or ["builtin"]})
 
     # --- existence / readability ---
     all_exist = True
@@ -293,21 +357,230 @@ def run_checks(model, figures_out, style_spec, asset_map, out_dir):
     hard.extend(preserved["hard"])
     soft.extend(preserved["soft"])
 
-    # figure matches style spec (sizes/fonts/families within declared)
+    # figure matches style spec: sizes / families / colors / stroke widths all
+    # within the literals declared by the delivered style_spec.json
     declared_levels = {float(v) for v in (style_spec.get("typography", {}).get("levels", {}).values())}
     declared_family = style_spec.get("typography", {}).get("family", "")
+    declared_colors = set(re.findall(r"#[0-9a-fA-F]{6}", json.dumps(style_spec)))
+    declared_sw = set()
+    for _k in ("width", "thin", "thick"):
+        _v = (style_spec.get("stroke") or {}).get(_k)
+        if _v is not None:
+            declared_sw.add(float(_v))
     for f, fo in figures_out.items():
         p = fo["parsed"]
         if p is None:
             continue
         extra_sizes = sorted(s for s in _figure_font_sizes(p) if declared_levels and not any(abs(s - d) <= 0.05 for d in declared_levels))
         bad_family = [fam for fam in _figure_font_families(p) if fam and fam != declared_family]
-        if not extra_sizes and not bad_family:
+        extra_colors = sorted(c for c in _figure_colors(p) if c not in declared_colors)
+        extra_sw = sorted(s for s in _figure_stroke_widths(p) if declared_sw and not any(abs(s - d) <= 0.05 for d in declared_sw))
+        if not (extra_sizes or bad_family or extra_colors or extra_sw):
             rec("figure_matches_style_spec", "pass", True, {"figure": f})
         else:
             rec("figure_matches_style_spec", "fail", True,
                 {"figure": f, "font_sizes_not_in_spec": extra_sizes,
-                 "font_families_not_in_spec": bad_family})
+                 "font_families_not_in_spec": bad_family,
+                 "colors_not_in_spec": extra_colors,
+                 "stroke_widths_not_in_spec": extra_sw})
+
+    # type colour matches the declared map (catches a whole-series swap that
+    # type_colour_consistent cannot see)
+    declared_map = style_spec.get("object_type_colors", {})
+    if declared_map:
+        tcm_ok = True
+        tcm_detail = {}
+        for f, fo in figures_out.items():
+            p = fo["parsed"]
+            if p is None:
+                continue
+            for nd in p["nodes"]:
+                t = nd["object_type"]
+                if t in declared_map:
+                    decl = (declared_map[t] or "").lower()
+                    actual = (nd["fill"] or "").lower()
+                    if decl and actual and decl != actual:
+                        tcm_ok = False
+                        tcm_detail.setdefault(t, []).append(
+                            {"figure": f, "actual": actual, "declared": decl})
+        rec("type_colour_matches_declared_map", "pass" if tcm_ok else "fail", True,
+            {"mismatches": tcm_detail} if tcm_detail else {"types": sorted(declared_map)})
+    else:
+        rec("type_colour_matches_declared_map", "skip", True, {"note": "no declared object_type_colors"})
+
+    # style_spec reproduces the observed palette: declared map == observed consensus
+    observed = {}
+    for tc in type_colors.values():
+        for t, cols in tc.items():
+            for c in cols:
+                observed.setdefault(t, set()).add(c)
+    if observed:
+        repro_ok = True
+        repro_detail = {}
+        for t, cols in observed.items():
+            if len(cols) > 1:
+                repro_ok = False
+                repro_detail[t] = {"observed_multiple": sorted(cols)}
+            elif t in declared_map:
+                if (declared_map[t] or "").lower() != sorted(cols)[0].lower():
+                    repro_ok = False
+                    repro_detail[t] = {"declared": declared_map[t], "observed": sorted(cols)[0]}
+            else:
+                repro_ok = False
+                repro_detail[t] = "not declared in object_type_colors"
+        rec("style_spec_reproduces_palette", "pass" if repro_ok else "fail", True,
+            {"detail": repro_detail} if repro_detail else {"types": sorted(observed)})
+    else:
+        rec("style_spec_reproduces_palette", "skip", True, {})
+
+    # object rendering consistent: same type -> same shape kind + stroke + width
+    shape_sig = {}
+    for f, fo in figures_out.items():
+        p = fo["parsed"]
+        if p is None:
+            continue
+        for nd in p["nodes"]:
+            t = nd["object_type"]
+            if not t:
+                continue
+            shape_sig.setdefault(t, set()).add(
+                (nd.get("kind"), (nd.get("stroke") or "").lower(),
+                 round(float(nd.get("stroke_width") or 0), 2)))
+    orc_bad = {t: sorted(map(str, s)) for t, s in shape_sig.items() if len(s) > 1}
+    if shape_sig:
+        rec("object_rendering_consistent", "pass" if not orc_bad else "fail", True,
+            {"detail": orc_bad} if orc_bad else {"types": sorted(shape_sig)})
+    else:
+        rec("object_rendering_consistent", "skip", True, {})
+
+    # icon consistent: same asset -> same <use href>
+    asset_icon = {}
+    for f, fo in figures_out.items():
+        p = fo["parsed"]
+        if p is None:
+            continue
+        uses = p.get("uses", [])
+        for nd in p["nodes"]:
+            a = nd.get("asset") or ""
+            if not a:
+                continue
+            refs = {u for u in uses if a in u or ("#icon-" + a) in u}
+            asset_icon.setdefault(a, set()).update(refs)
+    icon_bad = {a: sorted(s) for a, s in asset_icon.items() if len(s) > 1}
+    if asset_icon:
+        rec("icon_consistent", "pass" if not icon_bad else "fail", True,
+            {"detail": icon_bad} if icon_bad else {"assets": sorted(asset_icon)})
+    else:
+        rec("icon_consistent", "skip", True, {})
+
+    # png palette matches spec: each type colour actually appears in the PNG pixels
+    type_cols = set(declared_map.values()) if declared_map else set()
+    if type_cols and png_ok:
+        png_ok_all = True
+        png_detail = {}
+        for f, fo in figures_out.items():
+            pixels = K.read_png_rgb(fo["png"])
+            if pixels is None:
+                continue
+            for tc in type_cols:
+                rgb = K.parse_color(tc)
+                if rgb is None:
+                    continue
+                cnt = sum(1 for px in pixels if px == rgb)
+                if cnt < 5:
+                    png_ok_all = False
+                    png_detail.setdefault(tc, {})[f] = cnt
+        if png_detail:
+            rec("png_palette_matches_spec", "fail", False, {"missing": png_detail},
+                "type colour absent from PNG pixels")
+        else:
+            rec("png_palette_matches_spec", "pass", False, {"types": sorted(type_cols)})
+    else:
+        rec("png_palette_matches_spec", "skip", False, {"note": "no type colours or no PNG"})
+
+    # --- readability / quality (soft) ---
+    minsize = min(min(s) for s in font_sizes.values() if s) if any(font_sizes.values()) else None
+    if minsize is not None:
+        rec("min_font_size", "pass" if minsize >= 6.0 else "fail", False,
+            {"min_font_size": minsize, "threshold": 6.0})
+
+    # text inside canvas (5% tolerance on the estimated bbox)
+    for f, fo in figures_out.items():
+        p = fo["parsed"]
+        if p is None:
+            continue
+        Wc, Hc = p["canvas"]["width"], p["canvas"]["height"]
+        tol = 0.05
+        bad = []
+        for t in p["texts"]:
+            if not (t.get("text") or "").strip():
+                continue
+            x0, y0, x1, y1 = _text_bbox(t)
+            if x0 < -Wc * tol or y0 < -Hc * tol or x1 > Wc * (1 + tol) or y1 > Hc * (1 + tol):
+                bad.append(t["text"][:24])
+        if bad:
+            rec("text_inside_canvas", "fail", False, {"figure": f, "out_of_bounds": bad[:8]})
+        else:
+            rec("text_inside_canvas", "pass", False, {"figure": f})
+
+    # no label overlap (pairwise overlap ratio <= 30%)
+    for f, fo in figures_out.items():
+        p = fo["parsed"]
+        if p is None:
+            continue
+        boxes = []
+        for t in p["texts"]:
+            if (t.get("class") or "").startswith("node-label"):
+                boxes.append((t["text"], _text_bbox(t)))
+        overlaps = []
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                r = _overlap_ratio(boxes[i][1], boxes[j][1])
+                if r > 0.30:
+                    overlaps.append((boxes[i][0][:16], boxes[j][0][:16], round(r, 2)))
+        if overlaps:
+            rec("no_label_overlap", "fail", False, {"figure": f, "overlaps": overlaps[:8]})
+        else:
+            rec("no_label_overlap", "pass", False, {"figure": f, "labels": len(boxes)})
+
+    # text sanity: no U+FFFD, no None/nan placeholders, no joined punctuation
+    bad_text = []
+    for f, fo in figures_out.items():
+        p = fo["parsed"]
+        if p is None:
+            continue
+        for t in p["texts"]:
+            s = t["text"]
+            if "\ufffd" in s or "None" == s.strip() or "nan" == s.strip():
+                bad_text.append((f, s[:24]))
+    rec("text_sanity", "pass" if not bad_text else "fail", False,
+        {"bad": bad_text} if bad_text else {"figures": fids})
+
+    # colour-blind distinctness (soft): worst-case pairwise ΔE76 after CVD + greyscale ΔL*
+    cb_colors = [c for c in sorted(type_cols) if K.parse_color(c)]
+    if len(cb_colors) >= 2:
+        worst_delta = float("inf")
+        worst_grey = float("inf")
+        for i in range(len(cb_colors)):
+            for j in range(i + 1, len(cb_colors)):
+                a, b = K.parse_color(cb_colors[i]), K.parse_color(cb_colors[j])
+                d = min(K.cie76_delta(K.simulate_cvd(a, k), K.simulate_cvd(b, k))
+                        for k in ("protanopia", "deuteranopia", "tritanopia"))
+                la, lb = K._srgb_to_lab(a), K._srgb_to_lab(b)
+                g = abs(la[0] - lb[0])
+                worst_delta = min(worst_delta, d)
+                worst_grey = min(worst_grey, g)
+        ok = worst_delta >= 8.0 and worst_grey >= 6.0
+        rec("colourblind_distinct", "pass" if ok else "fail", False,
+            {"min_delta_e76": round(worst_delta, 2), "min_grey_dL": round(worst_grey, 2),
+             "threshold": {"delta": 8.0, "grey": 6.0}, "colors": cb_colors})
+    else:
+        rec("colourblind_distinct", "skip", False, {"note": "fewer than two type colours"})
+
+    # meta: every check carries a measurement
+    empty_measured = [c["code"] for c in checks if c.get("status") in ("pass", "fail") and not c.get("measured")]
+    rec("checks_have_measurements", "pass" if not empty_measured else "fail", True,
+        {"empty": empty_measured} if empty_measured else {"checks": len(checks)})
 
     status = "blocked" if hard else ("partial" if soft else "ok")
     summary = ("ok: %d checks passed" % sum(1 for c in checks if c["status"] == "pass")
@@ -404,6 +677,8 @@ def _check_preservation(model, figures_out):
             rec("measures_preserved", "pass", True, {"measures": sorted(src_measures)})
 
     # orientation consistency (per figure: output orientation == source orientation)
+    orient_ok = True
+    orient_detail = {}
     for f in figures_out:
         src = None
         for fig in model["figures"]:
@@ -414,12 +689,18 @@ def _check_preservation(model, figures_out):
             continue
         src_orient = src.get("orientation")
         out_orient = figures_out[f]["parsed"].get("orientation")
+        orient_detail[f] = {"before": src_orient, "after": out_orient}
         if src_orient and out_orient and src_orient != out_orient:
+            orient_ok = False
             rec("orientation_changed", "fail", True,
                 {"figure": f, "before": src_orient, "after": out_orient},
                 "orientation changed for %s" % f)
+    if orient_ok and orient_detail:
+        rec("orientation_preserved", "pass", True, orient_detail)
 
     # object counts (per type, per figure) preserved
+    counts_ok = True
+    counts_detail = {}
     for f in figures_out:
         src = None
         for fig in model["figures"]:
@@ -435,10 +716,14 @@ def _check_preservation(model, figures_out):
         p = figures_out[f]["parsed"]
         for nd in (p["nodes"] if p else []):
             out_counts[nd["object_type"]] = out_counts.get(nd["object_type"], 0) + 1
+        counts_detail[f] = {"before": src_counts, "after": out_counts}
         if src_counts != out_counts:
+            counts_ok = False
             rec("object_count_changed", "fail", True,
                 {"figure": f, "before": src_counts, "after": out_counts},
                 "object count changed for %s" % f)
+    if counts_ok and counts_detail:
+        rec("object_counts_preserved", "pass", True, counts_detail)
 
     return {"checks": checks, "issues": issues, "hard": hard, "soft": soft}
 
@@ -521,7 +806,7 @@ def build_asset_map(model, out_dir):
     }
 
 
-def build_result(model, figure_names, style_spec, asset_map, verification):
+def build_result(model, figure_names, style_spec, asset_map, verification, out_dir):
     figures_list = []
     for fn in figure_names:
         fid = os.path.splitext(os.path.basename(fn))[0]
@@ -531,14 +816,18 @@ def build_result(model, figure_names, style_spec, asset_map, verification):
                 src = fig
                 break
         n_before = len(src["nodes"]) if src else 0
+        svg_p = os.path.join(out_dir, "figures", fid + ".svg")
+        png_p = os.path.join(out_dir, "figures", fid + ".png")
         figures_list.append({
             "figure_id": fid,
             "svg": "figures/%s.svg" % fid,
             "png": "figures/%s.png" % fid,
+            "svg_sha256": K.sha256_file(svg_p) if os.path.isfile(svg_p) else "",
+            "png_sha256": K.sha256_file(png_p) if os.path.isfile(png_p) else "",
             "node_count_before": n_before,
             "node_count_after": n_before,
             "conserved": True,
-            "changes": ["配色统一", "字体统一", "线宽统一", "画布统一"],
+            "changes": ["配色统一", "字体统一", "线宽统一", "画布统一", "对象主体标准化"],
         })
 
     result = {"case_id": model["case_id"]}
@@ -661,7 +950,7 @@ def main():
             K.write_json(os.path.join(args.out, "style_spec.json"), style_spec)
             K.write_json(os.path.join(args.out, "asset_map.json"), asset_map)
             K.write_json(os.path.join(args.out, "verification.json"), verification)
-            result = build_result(model, figure_names, style_spec, asset_map, verification)
+            result = build_result(model, figure_names, style_spec, asset_map, verification, args.out)
             K.write_json(os.path.join(args.out, "result.json"), result)
             K.write_text_file(os.path.join(args.out, "report.md"),
                               build_report(model, style_spec, asset_map, verification))

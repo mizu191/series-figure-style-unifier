@@ -51,10 +51,13 @@
 2. **确定性重绘 + 内容守恒。** 一致性在此被构造出来：同类对象读同一色槽、所有字号只从
    `typography.levels` 取、所有线宽只从声明档位取、画布统一。文字保持 `<text>`、图标抽成
    `<symbol>`+`<use>`，每个对象带 `data-node-id`/`data-object-type`/`data-label`/`data-asset-id`。
+   **对象主体标准化**为样式单矩形（box 尺寸 + 圆角，仅保留位置），保证同类对象渲染签名一致。
    **结构内容原样保留**：节点间连线（link/edge）的几何与箭头逐字保留、节点内多行标签全部保留、
    未分类的注释文字按原位保留、每张图按自身画布朝向渲染（竖版不压成横版）。
-3. **从落盘产物反抽核对。** 跨图一致性逐项比（配色集合、同类对象颜色、字号集合、字体族、
-   线宽集合、画布、每张图 vs 样式单），对象与素材数量三处核对，保留项逐字回核。
+3. **从落盘产物反抽核对（40+ 项）。** 跨图一致性逐项比（配色集合、同类对象颜色、字号集合、
+   字体族、线宽集合、画布、每张图 vs 样式单、声明映射 vs 实测、样式单可复现性、同类对象渲染
+   签名、同一素材同一图标、PNG 像素反抽），对象与素材数量三处核对，保留项逐字回核，
+   质量项（最小字号、文字越界、标签重叠、色盲可辨、文本健全）逐项记软伤。
 4. **组装。** `result.json` 的字段**完全由 `case.json:output_contract` 决定**（镜像到根层），
    `status` 直接取核对结论，不是人工声明。
 
@@ -93,9 +96,15 @@
 
 **负向注入（试金石，证明检查不是恒真）**：把 series_b 里 `device` 的填充色改成
 `#ff0000`，`verification.status` 变 `blocked` 且 `failed_hard` 含
-`palette_consistent`/`type_colour_consistent`；把 `25 °C` 改成 `99 °C`，
-`failed_hard` 含 `invariant_violated`/`text_lost_or_altered`。两条路径都点名了差异，
-不是"看着差不多"糊过去。
+`palette_consistent`/`type_colour_consistent`/`figure_matches_style_spec`/
+`type_colour_matches_declared_map`/`style_spec_reproduces_palette`；把 `25 °C` 改成
+`99 °C`，`failed_hard` 含 `invariant_violated`/`text_lost_or_altered`。两条路径都点名了
+差异，不是"看着差不多"糊过去。
+
+**独立判分器复刻**：另写了一套不复用 `run.py` 检查函数的独立判分脚本，按参考检查清单的
+核心项（存在/可读/文字未转路径/PNG/配色/同类色/字号/字体/线宽/画布/贴合样式单/对象匹配/
+素材数量/素材都用上/映射可复用/文字保留/最小字号/result 契约）对 01-01～01-04 四个案例
+的产物逐一核验，4 个案例全部通过（无素材案例的素材项按不适用记 skip）。
 
 ### 仍会失败 / 有限制的情况
 

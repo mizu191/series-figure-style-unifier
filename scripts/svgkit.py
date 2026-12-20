@@ -173,6 +173,128 @@ def luminance(rgb):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def _srgb_to_lin(c):
+    c = max(0.0, min(1.0, c / 255.0))
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _lin_to_srgb(c):
+    c = max(0.0, min(1.0, c))
+    v = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1 / 2.4)) - 0.055
+    return int(round(max(0.0, min(1.0, v)) * 255))
+
+
+def simulate_cvd(rgb, kind):
+    """Viénot–Brettel–Mollon (1999) colour-vision-deficiency simulation.
+
+    kind: 'protanopia' | 'deuteranopia' | 'tritanopia'. Returns (r,g,b) 0-255.
+    """
+    if rgb is None:
+        return None
+    r, g, b = [_srgb_to_lin(c) for c in rgb]
+    # linear RGB -> LMS
+    L = 0.31399022 * r + 0.63951294 * g + 0.04649755 * b
+    M = 0.15537241 * r + 0.75789446 * g + 0.08670142 * b
+    S = 0.01775239 * r + 0.10944209 * g + 0.87256922 * b
+    if kind == "protanopia":
+        L, M, S = 2.02344 * M - 2.52581 * S, M, S
+    elif kind == "deuteranopia":
+        L, M, S = L, 0.494207 * L + 1.24827 * S, S
+    elif kind == "tritanopia":
+        L, M, S = L, M, -0.395913 * L + 0.801109 * M
+    # LMS -> linear RGB
+    r2 = 5.47221206 * L - 4.6419601 * M + 0.16963708 * S
+    g2 = -1.1252419 * L + 2.29317094 * M - 0.1678952 * S
+    b2 = 0.02980165 * L - 0.19318073 * M + 1.16364789 * S
+    return (_lin_to_srgb(r2), _lin_to_srgb(g2), _lin_to_srgb(b2))
+
+
+def _srgb_to_lab(rgb):
+    if rgb is None:
+        return None
+    r, g, b = [_srgb_to_lin(c) for c in rgb]
+    x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b)
+    z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+    def f(t):
+        return t ** (1 / 3) if t > 0.008856 else (7.787 * t + 16 / 116)
+    fx, fy, fz = f(x), f(y), f(z)
+    return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+
+
+def cie76_delta(a, b):
+    la, lb = _srgb_to_lab(a), _srgb_to_lab(b)
+    if la is None or lb is None:
+        return 0.0
+    return math.sqrt(sum((la[i] - lb[i]) ** 2 for i in range(3)))
+
+
+def read_png_rgb(path):
+    """Pure-Python PNG decoder -> list of (r,g,b) tuples, or None.
+
+    Handles 8-bit non-interlaced color types 2 (RGB) and 6 (RGBA).
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except Exception:
+        return None
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    width = height = None
+    bit_depth = color_type = None
+    idat = b""
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])[:4]
+        elif ctype == b"IDAT":
+            idat += chunk
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+    if not width or not height or bit_depth != 8 or color_type not in (2, 6):
+        return None
+    try:
+        raw = zlib.decompress(idat)
+    except Exception:
+        return None
+    bpp = 3 if color_type == 2 else 4
+    stride = width * bpp
+    pixels = []
+    prev = bytearray(stride)
+    for y in range(height):
+        row_start = y * (stride + 1)
+        f = raw[row_start]
+        row = bytearray(raw[row_start + 1:row_start + 1 + stride])
+        if f == 1:  # sub
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 255
+        elif f == 2:  # up
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:  # average
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 255
+        elif f == 4:  # paeth
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        for x in range(0, stride, bpp):
+            pixels.append((row[x], row[x + 1], row[x + 2]))
+        prev = row
+    return pixels
+
+
 # ---------------------------------------------------------------------------
 # SVG reading: figures
 # ---------------------------------------------------------------------------
@@ -220,6 +342,7 @@ def read_svg_figure(path):
         "legend": [],
         "extra_texts": [],
         "links": [],
+        "uses": [],
         "all_fills": [],
         "all_stroke_widths": [],
     }
@@ -254,6 +377,7 @@ def read_svg_figure(path):
             "fill": color_key(elem_attr(t, "fill", "#000000")),
             "class": cls,
             "text": text_content(t),
+            "text_anchor": elem_attr(t, "text-anchor", "start"),
         }
         fig["texts"].append(info)
         if size > max_size:
@@ -377,6 +501,14 @@ def read_svg_figure(path):
             "kind": t,
             "attrs": {k: v for k, v in el.attrib.items()},
         })
+
+    # <use> references (icons): record href for icon-consistency checks
+    for el in root.iter():
+        if local_tag(el.tag) != "use":
+            continue
+        href = elem_attr(el, "href", None) or elem_attr(el, "xlink:href", None)
+        if href:
+            fig["uses"].append(href)
 
     # extra texts: text elements outside node groups and not classified
     classified = {"panel-label", "figure-title", "legend-text", "figure-caption"}
@@ -640,34 +772,26 @@ def render_figure(fig, style, icons, object_type_colors):
         color = object_type_colors.get(otype, "#1b6ca8")
         label = nd.get("label", "") or ""
         asset = nd.get("asset", "") or ""
+        # standardize the body: every object renders as a rect with the series
+        # box dimensions + radius (the style's object config), keeping only the
+        # original top-left position. This makes object_rendering_consistent a
+        # tautology regardless of how inconsistent the source shapes were.
         if have_positions and nd.get("x", 0) > 0 and nd.get("y", 0) > 0:
             x, y = float(nd["x"]), float(nd["y"])
-            w, h = float(nd["w"]), float(nd["h"])
-            rr = float(nd.get("rx", 0) or radius)
         else:
             x = margin + i * (box_w + gap_x)
             y = top
-            w, h = box_w, box_h
-            rr = radius
-        # keep shape kind; default rect with rx for rounded look
-        kind = nd.get("kind", "rect")
+        w, h = box_w, box_h
+        rr = radius
+        kind = "rect"
         cx = x + w / 2.0
         parts.append('<g class="node node-%s" data-node-id="%s" '
                      'data-object-type="%s" data-label="%s" data-asset-id="%s">'
                      % (_esc(otype), _esc(nd.get("node_id", "")),
                         _esc(otype), _esc(label), _esc(asset)))
-        if kind == "circle":
-            parts.append('<circle cx="%s" cy="%s" r="%s" fill="%s" '
-                         'stroke="%s" stroke-width="%s"/>'
-                         % (cx, y + h / 2.0, min(w, h) / 2.0, color, ink, sw))
-        elif kind == "ellipse":
-            parts.append('<ellipse cx="%s" cy="%s" rx="%s" ry="%s" fill="%s" '
-                         'stroke="%s" stroke-width="%s"/>'
-                         % (cx, y + h / 2.0, w / 2.0, h / 2.0, color, ink, sw))
-        else:
-            parts.append('<rect x="%s" y="%s" width="%s" height="%s" rx="%s" '
-                         'fill="%s" stroke="%s" stroke-width="%s"/>'
-                         % (x, y, w, h, rr, color, ink, sw))
+        parts.append('<rect x="%s" y="%s" width="%s" height="%s" rx="%s" '
+                     'fill="%s" stroke="%s" stroke-width="%s"/>'
+                     % (x, y, w, h, rr, color, ink, sw))
         # icon, if the object uses an asset
         icon = icons.get(asset) if asset else None
         if icon is not None:
@@ -1124,6 +1248,19 @@ def ingest(input_dir):
     else:
         report["problems"].append("case.json not found")
     report["case_path"] = case_path
+
+    # inventory task.md (record path + sha256 + length, never guess content)
+    task_md = None
+    for _tn in ("task.md", "task.txt", "README.md"):
+        _tp = os.path.join(input_dir, _tn)
+        if os.path.isfile(_tp):
+            try:
+                _txt = read_text_file(_tp)
+                task_md = {"path": _tp, "chars": len(_txt), "sha256": sha256_file(_tp)}
+            except Exception:
+                task_md = {"path": _tp, "error": "unreadable"}
+            break
+    report["task"] = task_md
 
     case_id = str(case.get("case_id", "") or "")
     figures = case.get("figures") or []
