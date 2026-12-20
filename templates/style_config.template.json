@@ -1,0 +1,58 @@
+{
+  "style_spec_version": "1.0",
+  "name": "series-template",
+  "canvas": {
+    "width": 760,
+    "height": 420,
+    "padding": 34,
+    "background": "#ffffff"
+  },
+  "palette": {
+    "id": "case_palette",
+    "background": "#ffffff",
+    "colors": [
+      "#1b6ca8",
+      "#2a9d8f",
+      "#d1495b",
+      "#e5a100"
+    ]
+  },
+  "typography": {
+    "family": "DejaVu Sans",
+    "levels": {
+      "figure_title": 15,
+      "panel_label": 13,
+      "node_label": 11,
+      "caption": 9
+    }
+  },
+  "stroke": {
+    "width": 1.4,
+    "thin": 0.9
+  },
+  "object": {
+    "box_width": 132,
+    "box_height": 84,
+    "gap_x": 44,
+    "gap_y": 70,
+    "margin": 34,
+    "radius": 12
+  },
+  "object_type_colors": {
+    "sample": "#1b6ca8",
+    "device": "#2a9d8f"
+  },
+  "asset_icons": {
+    "sample_tube.svg": "sample_tube"
+  },
+  "usage": {
+    "how_to_reuse": "保留本配置，按 work/plan.json 的 figures 追加/替换对象后重跑 series_render.py；不要手改单张 SVG。",
+    "how_to_add_one_figure": "在 work/plan.json 的 figures 追加一项，对象字段照已有项填写，asset 使用 assets_map.json 中的键。",
+    "stable_entry_points": [
+      "scripts/series_prep.py",
+      "scripts/series_render.py",
+      "scripts/series_check.py",
+      "scripts/series_assemble.py"
+    ]
+  }
+}

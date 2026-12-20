@@ -1,0 +1,41 @@
+{
+  "canvas": {
+    "background": "#ffffff",
+    "height": 420,
+    "padding": 34,
+    "width": 760
+  },
+  "name": "series-01-03",
+  "object": {
+    "box_height": 84,
+    "box_width": 132,
+    "gap_x": 44,
+    "gap_y": 70,
+    "margin": 34,
+    "radius": 12
+  },
+  "palette": {
+    "background": "#ffffff",
+    "colors": [
+      "#1b6ca8",
+      "#2a9d8f",
+      "#d1495b",
+      "#e5a100"
+    ],
+    "id": "case_palette"
+  },
+  "stroke": {
+    "thin": 0.9,
+    "width": 1.4
+  },
+  "style_spec_version": "1.0",
+  "typography": {
+    "family": "DejaVu Sans",
+    "levels": {
+      "caption": 9,
+      "figure_title": 15,
+      "node_label": 11,
+      "panel_label": 13
+    }
+  }
+}
