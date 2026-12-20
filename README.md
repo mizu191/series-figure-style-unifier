@@ -46,4 +46,7 @@ python3 scripts/run.py --input /input --work /app/work --out /app/output
 ## 依赖
 
 仅 Python 3 标准库。PNG 预览优先用 cairosvg（若环境已装），否则自动回退到内置的纯 Python
-栅格化器，保证任何环境都能产出真实像素预览。
+栅格化器，产出含点阵文字、数值、连线与箭头的真实像素预览；精确 Unicode 与完整图形以 SVG 为准。
+
+上一轮输出的 `style_spec.json` 可直接作为新案例的 `style`：内嵌图标、素材映射与完整类型色映射
+均可跨轮复用，新增图不必复制旧素材文件。

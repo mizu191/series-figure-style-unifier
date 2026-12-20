@@ -18,7 +18,7 @@
 | `canvas` | object | 画布尺寸与底色 |
 | `roles` | object | 语义色：ink/muted/rule |
 | `object_type_colors` | object | **权威的类型→颜色映射**；渲染、检查、复用只读这一份 |
-| `icons` | object | 图标形状库：name → {viewBox, shapes, source, source_sha256} |
+| `icons` | object | 图标形状库：name → {id, viewBox, shapes, source, source_sha256}；可直接被下一轮渲染器读取 |
 | `asset_icons` | object | 素材文件名/去扩展名 → 图标名 |
 | `usage` | object | 复用说明 |
 
@@ -29,7 +29,8 @@
 ```
 
 "同一系列同类对象同色"的唯一裁决依据。解析优先级：样式单显式声明 > 按类型首次出现顺序
-从 `palette.colors` 取尚未占用的槽位。类型数超过色槽数时按确定性规则派生新色并写回
+从 `palette.colors` 取尚未占用的槽位。复用时先保留完整旧映射（含本轮未出现的类型），再为
+全部新增类型一次性分配未占用槽位；类型数超过色槽数时按确定性顺序循环复用，并写回
 `object_type_colors`，保证下一张图可复现。
 
 ## `typography`
@@ -68,7 +69,8 @@
 
 把本文件放到新案例的 `style`（或 `case.json` 的 `style`/`style_file` 指向本文件），
 渲染器自动读它。新增图稿沿用同一 `object_type_colors` / `typography` / `stroke` /
-`canvas` / `asset_icons`。
+`canvas` / `asset_icons`。`icons` 内嵌了几何定义，旧素材文件未复制到新目录时仍可生成同一
+`<use>` 图标；旧映射与休眠类型不会被重置。已用上一轮交付配置驱动新增图做过端到端回归。
 
 ## 不合规写法（会被检查抓到）
 

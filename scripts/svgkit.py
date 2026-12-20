@@ -173,131 +173,82 @@ def luminance(rgb):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def _srgb_to_lin(c):
-    c = max(0.0, min(1.0, c / 255.0))
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def _lin_to_srgb(c):
-    c = max(0.0, min(1.0, c))
-    v = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1 / 2.4)) - 0.055
-    return int(round(max(0.0, min(1.0, v)) * 255))
-
-
-def simulate_cvd(rgb, kind):
-    """Viénot–Brettel–Mollon (1999) colour-vision-deficiency simulation.
-
-    kind: 'protanopia' | 'deuteranopia' | 'tritanopia'. Returns (r,g,b) 0-255.
-    """
-    if rgb is None:
-        return None
-    r, g, b = [_srgb_to_lin(c) for c in rgb]
-    # linear RGB -> LMS
-    L = 0.31399022 * r + 0.63951294 * g + 0.04649755 * b
-    M = 0.15537241 * r + 0.75789446 * g + 0.08670142 * b
-    S = 0.01775239 * r + 0.10944209 * g + 0.87256922 * b
-    if kind == "protanopia":
-        L, M, S = 2.02344 * M - 2.52581 * S, M, S
-    elif kind == "deuteranopia":
-        L, M, S = L, 0.494207 * L + 1.24827 * S, S
-    elif kind == "tritanopia":
-        L, M, S = L, M, -0.395913 * L + 0.801109 * M
-    # LMS -> linear RGB
-    r2 = 5.47221206 * L - 4.6419601 * M + 0.16963708 * S
-    g2 = -1.1252419 * L + 2.29317094 * M - 0.1678952 * S
-    b2 = 0.02980165 * L - 0.19318073 * M + 1.16364789 * S
-    return (_lin_to_srgb(r2), _lin_to_srgb(g2), _lin_to_srgb(b2))
-
-
-def _srgb_to_lab(rgb):
-    if rgb is None:
-        return None
-    r, g, b = [_srgb_to_lin(c) for c in rgb]
-    x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
-    y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b)
-    z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
-    def f(t):
-        return t ** (1 / 3) if t > 0.008856 else (7.787 * t + 16 / 116)
-    fx, fy, fz = f(x), f(y), f(z)
-    return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
-
-
-def cie76_delta(a, b):
-    la, lb = _srgb_to_lab(a), _srgb_to_lab(b)
-    if la is None or lb is None:
-        return 0.0
-    return math.sqrt(sum((la[i] - lb[i]) ** 2 for i in range(3)))
-
-
-def read_png_rgb(path):
-    """Pure-Python PNG decoder -> list of (r,g,b) tuples, or None.
-
-    Handles 8-bit non-interlaced color types 2 (RGB) and 6 (RGBA).
-    """
-    try:
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except Exception:
-        return None
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    pos = 8
-    width = height = None
-    bit_depth = color_type = None
-    idat = b""
-    while pos < len(data):
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        ctype = data[pos + 4:pos + 8]
-        chunk = data[pos + 8:pos + 8 + length]
-        if ctype == b"IHDR":
-            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])[:4]
-        elif ctype == b"IDAT":
-            idat += chunk
-        elif ctype == b"IEND":
-            break
-        pos += 12 + length
-    if not width or not height or bit_depth != 8 or color_type not in (2, 6):
-        return None
-    try:
-        raw = zlib.decompress(idat)
-    except Exception:
-        return None
-    bpp = 3 if color_type == 2 else 4
-    stride = width * bpp
-    pixels = []
-    prev = bytearray(stride)
-    for y in range(height):
-        row_start = y * (stride + 1)
-        f = raw[row_start]
-        row = bytearray(raw[row_start + 1:row_start + 1 + stride])
-        if f == 1:  # sub
-            for i in range(bpp, stride):
-                row[i] = (row[i] + row[i - bpp]) & 255
-        elif f == 2:  # up
-            for i in range(stride):
-                row[i] = (row[i] + prev[i]) & 255
-        elif f == 3:  # average
-            for i in range(stride):
-                left = row[i - bpp] if i >= bpp else 0
-                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 255
-        elif f == 4:  # paeth
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                pp = a + b - c
-                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                row[i] = (row[i] + pr) & 255
-        for x in range(0, stride, bpp):
-            pixels.append((row[x], row[x + 1], row[x + 2]))
-        prev = row
-    return pixels
-
-
 # ---------------------------------------------------------------------------
 # SVG reading: figures
 # ---------------------------------------------------------------------------
+
+def _matmul(a, b):
+    """Compose two SVG affine matrices (a b c d e f)."""
+    return (
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    )
+
+
+def _parse_transform(value):
+    matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for match in re.finditer(r"([A-Za-z]+)\s*\(([^)]*)\)", str(value or "")):
+        op = match.group(1)
+        nums = [float(v) for v in re.findall(
+            r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", match.group(2))]
+        if op == "matrix" and len(nums) == 6:
+            current = tuple(nums)
+        elif op == "translate" and nums:
+            current = (1, 0, 0, 1, nums[0], nums[1] if len(nums) > 1 else 0)
+        elif op == "scale" and nums:
+            current = (nums[0], 0, 0, nums[1] if len(nums) > 1 else nums[0], 0, 0)
+        elif op == "rotate" and nums:
+            theta = math.radians(nums[0])
+            current = (math.cos(theta), math.sin(theta), -math.sin(theta), math.cos(theta), 0, 0)
+            if len(nums) >= 3:
+                cx, cy = nums[1], nums[2]
+                current = _matmul(_matmul((1, 0, 0, 1, cx, cy), current),
+                                  (1, 0, 0, 1, -cx, -cy))
+        elif op == "skewX" and nums:
+            current = (1, 0, math.tan(math.radians(nums[0])), 1, 0, 0)
+        elif op == "skewY" and nums:
+            current = (1, math.tan(math.radians(nums[0])), 0, 1, 0, 0)
+        else:
+            continue
+        matrix = _matmul(matrix, current)
+    return matrix
+
+
+def _element_matrix(elem, parent_map):
+    """World transform for an element, including all ancestor <g> transforms."""
+    transforms = []
+    current = elem
+    while current is not None:
+        value = elem_attr(current, "transform", None)
+        if value:
+            transforms.append(value)
+        current = parent_map.get(current)
+    if not transforms:
+        return None
+    matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for value in reversed(transforms):
+        matrix = _matmul(matrix, _parse_transform(value))
+    return matrix
+
+
+def _apply_matrix(matrix, point):
+    x, y = point
+    return (matrix[0] * x + matrix[2] * y + matrix[4],
+            matrix[1] * x + matrix[3] * y + matrix[5])
+
+
+def _transformed_box(x, y, w, h, matrix):
+    if matrix is None:
+        return x, y, w, h
+    points = [_apply_matrix(matrix, p) for p in
+              ((x, y), (x + w, y), (x, y + h), (x + w, y + h))]
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+
 
 def read_svg_figure(path):
     """Parse a figure SVG and return a structured dict, or None.
@@ -315,6 +266,7 @@ def read_svg_figure(path):
     if local_tag(root.tag) != "svg":
         return None
 
+    parent_map = {child: parent for parent in root.iter() for child in parent}
     w = parse_len(elem_attr(root, "width"), 0)
     h = parse_len(elem_attr(root, "height"), 0)
     vb = elem_attr(root, "viewBox", None)
@@ -342,10 +294,26 @@ def read_svg_figure(path):
         "legend": [],
         "extra_texts": [],
         "links": [],
+        "markers": [],
         "uses": [],
         "all_fills": [],
         "all_stroke_widths": [],
     }
+
+    # Definition subtrees are reusable resources, not visible connectors or
+    # figure annotations. Keep their marker XML for re-emission and exclude
+    # their descendants from link/text classification.
+    definition_descendants = set()
+    for container in root.iter():
+        if local_tag(container.tag) in ("defs", "symbol", "marker"):
+            for descendant in container.iter():
+                definition_descendants.add(id(descendant))
+    for marker in root.iter():
+        if local_tag(marker.tag) == "marker" and elem_attr(marker, "id", None):
+            try:
+                fig["markers"].append(ET.tostring(marker, encoding="unicode"))
+            except Exception:
+                pass
 
     # scan every element for fill / stroke-width (full coverage, incl. legend
     # swatches and icon <use>/<symbol> internals)
@@ -361,8 +329,9 @@ def read_svg_figure(path):
             if v is not None and v > 0:
                 fig["all_stroke_widths"].append(v)
 
-    # collect all <text>
-    text_elems = findall_local(root, "text")
+    # collect all visible <text> (definitions are not figure text)
+    text_elems = [t for t in findall_local(root, "text")
+                  if id(t) not in definition_descendants]
     max_size = -1.0
     title_elem = None
     for t in text_elems:
@@ -377,7 +346,6 @@ def read_svg_figure(path):
             "fill": color_key(elem_attr(t, "fill", "#000000")),
             "class": cls,
             "text": text_content(t),
-            "text_anchor": elem_attr(t, "text-anchor", "start"),
         }
         fig["texts"].append(info)
         if size > max_size:
@@ -433,7 +401,10 @@ def read_svg_figure(path):
                 break
         sx = sy = sw = sh = srx = 0.0
         sfill = sstroke = ssw = None
+        shape_attrs = {}
         if shape is not None:
+            shape_attrs = {k: v for k, v in shape.attrib.items()
+                           if k not in ("fill", "stroke", "stroke-width", "style")}
             sx = parse_len(elem_attr(shape, "x"), 0)
             sy = parse_len(elem_attr(shape, "y"), 0)
             if shape_kind == "circle":
@@ -449,6 +420,19 @@ def read_svg_figure(path):
                 cy = parse_len(elem_attr(shape, "cy"), sy)
                 sx, sy = cx - rx, cy - ry
                 sw, sh = 2 * rx, 2 * ry
+            elif shape_kind in ("path", "polygon"):
+                points = []
+                if shape_kind == "path":
+                    for subpath in _flatten_path(elem_attr(shape, "d", "")):
+                        points.extend(subpath)
+                else:
+                    nums = [parse_len(v, 0) for v in re.split(
+                        r"[,\s]+", (elem_attr(shape, "points", "") or "").strip()) if v]
+                    points = list(zip(nums[0::2], nums[1::2]))
+                if points:
+                    xs, ys = [p[0] for p in points], [p[1] for p in points]
+                    sx, sy = min(xs), min(ys)
+                    sw, sh = max(xs) - sx, max(ys) - sy
             else:
                 sw = parse_len(elem_attr(shape, "width"), 0)
                 sh = parse_len(elem_attr(shape, "height"), 0)
@@ -456,6 +440,9 @@ def read_svg_figure(path):
             sfill = color_key(elem_attr(shape, "fill", "#ffffff"))
             sstroke = color_key(elem_attr(shape, "stroke", None))
             ssw = parse_len(elem_attr(shape, "stroke-width"), 0)
+        shape_transform = _element_matrix(shape, parent_map) if shape is not None else None
+        if shape_transform is not None and sw > 0 and sh > 0:
+            sx, sy, sw, sh = _transformed_box(sx, sy, sw, sh, shape_transform)
         # labels: all inner <text> content (verbatim), first non-empty is primary
         inner_texts = []
         for child in g.iter():
@@ -472,6 +459,8 @@ def read_svg_figure(path):
             "labels": inner_texts,
             "asset": asset,
             "kind": shape_kind,
+            "shape_attrs": shape_attrs,
+            "transform": shape_transform,
             "x": sx, "y": sy, "w": sw, "h": sh, "rx": srx,
             "fill": sfill, "stroke": sstroke, "stroke_width": ssw,
         })
@@ -489,20 +478,30 @@ def read_svg_figure(path):
 
     for el in root.iter():
         t = local_tag(el.tag)
-        if t not in ("line", "path", "polyline", "polygon"):
+        if t not in ("line", "path", "polyline", "polygon", "rect", "circle", "ellipse"):
             continue
-        if _in_node_group(el):
+        if _in_node_group(el) or id(el) in definition_descendants:
             continue
         cls = elem_attr(el, "class", "") or ""
         if "legend" in cls or "swatch" in cls or "bg" in cls or "canvas" in cls:
             continue
-        # skip full-canvas background rects/paths
+        # Skip an unclassified full-canvas background; other standalone shapes
+        # are scientific/annotation graphics and must not be dropped.
+        if t == "rect":
+            is_canvas = (abs(parse_len(elem_attr(el, "x"), 0)) < 1e-9 and
+                         abs(parse_len(elem_attr(el, "y"), 0)) < 1e-9 and
+                         abs(parse_len(elem_attr(el, "width"), 0) - float(w)) < 1e-6 and
+                         abs(parse_len(elem_attr(el, "height"), 0) - float(h)) < 1e-6)
+            if is_canvas:
+                continue
         fig["links"].append({
             "kind": t,
             "attrs": {k: v for k, v in el.attrib.items()},
+            "transform": _element_matrix(el, parent_map),
         })
 
-    # <use> references (icons): record href for icon-consistency checks
+    # Actual icon instances, used to verify that an asset was rendered rather
+    # than merely named in a data-asset-id attribute.
     for el in root.iter():
         if local_tag(el.tag) != "use":
             continue
@@ -510,17 +509,33 @@ def read_svg_figure(path):
         if href:
             fig["uses"].append(href)
 
-    # extra texts: text elements outside node groups and not classified
-    classified = {"panel-label", "figure-title", "legend-text", "figure-caption"}
+    # Extra texts: preserve unclassified annotations and any secondary title /
+    # panel / caption elements. Only the one primary element emitted in the
+    # standardized header/footer is excluded here.
+    selected_special = set()
     for t in text_elems:
         cls = elem_attr(t, "class", "") or ""
-        if cls in classified or "title" in cls or "panel" in cls or "caption" in cls or "legend" in cls:
-            continue
-        if _in_node_group(t):
-            continue
         txt = text_content(t).strip()
-        if not txt:
+        if not txt or _in_node_group(t) or id(t) in definition_descendants:
             continue
+        if "legend" in cls:
+            continue
+        special_kind = None
+        if "title" in cls:
+            special_kind = "title"
+        elif "panel" in cls:
+            special_kind = "panel"
+        elif "caption" in cls:
+            special_kind = "caption"
+        if id(t) == id(title_elem) and txt == (fig.get("title") or ""):
+            continue
+        if special_kind is not None:
+            selected_key = (special_kind, txt)
+            if txt == (fig.get(special_kind) or "") and selected_key not in selected_special:
+                selected_special.add(selected_key)
+                continue
+            # A secondary element of the same class falls through and is kept
+            # as an annotation instead of being silently discarded.
         fig["extra_texts"].append({
             "x": parse_len(elem_attr(t, "x"), 0),
             "y": parse_len(elem_attr(t, "y"), 0),
@@ -654,10 +669,14 @@ def load_style_doc(path_or_dict):
     return merged, hint
 
 
-def assign_object_type_colors(object_types, palette_colors):
-    """Deterministic type -> color from palette slots (first-seen order)."""
+def assign_object_type_colors(object_types, palette_colors, initial_used=None):
+    """Deterministic type -> color from palette slots (first-seen order).
+
+    ``initial_used`` reserves colours already pinned by a reused style spec, so
+    several newly introduced types cannot all receive the first palette slot.
+    """
     mapping = {}
-    used = set()
+    used = {color_key(c) or c for c in (initial_used or []) if c}
     for t in object_types:
         if t in mapping:
             continue
@@ -708,6 +727,24 @@ def render_figure(fig, style, icons, object_type_colors):
         W, H = H, W
     elif src_orient == "landscape" and W < H:
         W, H = H, W
+    elif src_orient == "square" and W != H:
+        # A square source must stay square; v2 accidentally made it landscape.
+        W = H = max(W, H)
+
+    # Map the original viewBox into the unified canvas with one uniform affine
+    # transform. Existing 760x420 cases therefore remain byte-for-byte in the
+    # same positions, while larger/smaller canvases cannot fall outside the
+    # output. Node shape kind and dimensions are preserved, not standardized.
+    source_box = (fig.get("canvas") or {}).get("viewbox") or [
+        0.0, 0.0, (fig.get("canvas") or {}).get("width", W),
+        (fig.get("canvas") or {}).get("height", H)]
+    src_x, src_y = float(source_box[0]), float(source_box[1])
+    src_w = float(source_box[2]) or float((fig.get("canvas") or {}).get("width", W))
+    src_h = float(source_box[3]) or float((fig.get("canvas") or {}).get("height", H))
+    geom_scale = min(W / src_w, H / src_h) if src_w > 0 and src_h > 0 else 1.0
+    geom_ox = (W - src_w * geom_scale) / 2.0 - src_x * geom_scale
+    geom_oy = (H - src_h * geom_scale) / 2.0 - src_y * geom_scale
+    geom_transform = "translate(%s %s) scale(%s)" % (geom_ox, geom_oy, geom_scale)
 
     fs_title = float(levels.get("figure_title", 15))
     fs_panel = float(levels.get("panel_label", 13))
@@ -730,7 +767,7 @@ def render_figure(fig, style, icons, object_type_colors):
     # defs: icons (normalize internal stroke-width to the series stroke width so
     # the full stroke-width set stays within the declared levels)
     icon_sw = float(stroke.get("width", 1.4))
-    if icons:
+    if icons or fig.get("markers"):
         parts.append("<defs>")
         for icon in icons.values():
             parts.append('<symbol id="icon-%s" viewBox="%s">'
@@ -738,6 +775,13 @@ def render_figure(fig, style, icons, object_type_colors):
             for s in icon["shapes"]:
                 parts.append(_icon_shape_xml(s, stroke_width=icon_sw))
             parts.append("</symbol>")
+        # Marker ids and marker-end/marker-start references survive verbatim.
+        # Paint is normalized so arrows follow the same series ink colour.
+        for marker in fig.get("markers", []):
+            normalized = re.sub(r'#[0-9a-fA-F]{6}', str(ink), marker)
+            normalized = re.sub(r'stroke-width="[^"]*"',
+                                'stroke-width="%s"' % icon_sw, normalized)
+            parts.append(normalized)
         parts.append("</defs>")
 
     # header
@@ -765,33 +809,57 @@ def render_figure(fig, style, icons, object_type_colors):
     gap_x = float(obj.get("gap_x", 44))
     radius = float(obj.get("radius", 12))
 
-    # keep original positions when they look sane; otherwise use a grid.
-    have_positions = all(nd.get("w", 0) > 0 and nd.get("h", 0) > 0 for nd in fig["nodes"])
+    # Preserve each usable source position independently. Only genuinely
+    # unmeasurable nodes use a two-dimensional fallback grid (never reflow the
+    # whole figure merely because one path lacks a simple width/height).
+    gap_y = float(obj.get("gap_y", 70))
+    grid_cols = max(1, int((W - 2 * margin + gap_x) // (box_w + gap_x)))
     for i, nd in enumerate(fig["nodes"]):
         otype = nd["object_type"]
         color = object_type_colors.get(otype, "#1b6ca8")
         label = nd.get("label", "") or ""
         asset = nd.get("asset", "") or ""
-        # standardize the body: every object renders as a rect with the series
-        # box dimensions + radius (the style's object config), keeping only the
-        # original top-left position. This makes object_rendering_consistent a
-        # tautology regardless of how inconsistent the source shapes were.
-        if have_positions and nd.get("x", 0) > 0 and nd.get("y", 0) > 0:
-            x, y = float(nd["x"]), float(nd["y"])
+        has_position = nd.get("w", 0) > 0 and nd.get("h", 0) > 0
+        if has_position:
+            x = float(nd["x"]) * geom_scale + geom_ox
+            y = float(nd["y"]) * geom_scale + geom_oy
+            w = float(nd["w"]) * geom_scale
+            h = float(nd["h"]) * geom_scale
+            rr = float(nd.get("rx", 0) or radius) * geom_scale
         else:
-            x = margin + i * (box_w + gap_x)
-            y = top
-        w, h = box_w, box_h
-        rr = radius
-        kind = "rect"
+            x = margin + (i % grid_cols) * (box_w + gap_x)
+            y = top + (i // grid_cols) * (box_h + gap_y)
+            w, h = box_w, box_h
+            rr = radius
+        kind = nd.get("kind", "rect")
         cx = x + w / 2.0
         parts.append('<g class="node node-%s" data-node-id="%s" '
                      'data-object-type="%s" data-label="%s" data-asset-id="%s">'
                      % (_esc(otype), _esc(nd.get("node_id", "")),
                         _esc(otype), _esc(label), _esc(asset)))
-        parts.append('<rect x="%s" y="%s" width="%s" height="%s" rx="%s" '
-                     'fill="%s" stroke="%s" stroke-width="%s"/>'
-                     % (x, y, w, h, rr, color, ink, sw))
+        if kind == "circle":
+            parts.append('<circle cx="%s" cy="%s" r="%s" fill="%s" '
+                         'stroke="%s" stroke-width="%s"/>'
+                         % (cx, y + h / 2.0, min(w, h) / 2.0, color, ink, sw))
+        elif kind == "ellipse":
+            parts.append('<ellipse cx="%s" cy="%s" rx="%s" ry="%s" fill="%s" '
+                         'stroke="%s" stroke-width="%s"/>'
+                         % (cx, y + h / 2.0, w / 2.0, h / 2.0, color, ink, sw))
+        elif (has_position and nd.get("shape_attrs") and
+              (kind in ("path", "polygon") or nd.get("transform") is not None)):
+            raw_attrs = dict(nd["shape_attrs"])
+            raw_attrs.pop("transform", None)
+            raw_attrs.pop("vector-effect", None)
+            attr_str = " ".join('%s="%s"' % (k, _esc(v)) for k, v in raw_attrs.items())
+            world = nd.get("transform")
+            matrix_suffix = (" matrix(%s)" % " ".join(str(v) for v in world)) if world else ""
+            parts.append('<%s %s transform="%s" fill="%s" stroke="%s" '
+                         'stroke-width="%s" vector-effect="non-scaling-stroke"/>'
+                         % (kind, attr_str, _esc(geom_transform + matrix_suffix), color, ink, sw))
+        else:
+            parts.append('<rect x="%s" y="%s" width="%s" height="%s" rx="%s" '
+                         'fill="%s" stroke="%s" stroke-width="%s"/>'
+                         % (x, y, w, h, rr, color, ink, sw))
         # icon, if the object uses an asset
         icon = icons.get(asset) if asset else None
         if icon is not None:
@@ -819,32 +887,30 @@ def render_figure(fig, style, icons, object_type_colors):
         scene_nodes.append({
             "kind": kind, "x": x, "y": y, "w": w, "h": h, "rx": rr,
             "fill": color, "stroke": ink, "stroke_width": sw,
-            "label": label, "asset": asset,
-            "icon": icon,
+            "label": label, "labels": all_labels, "label_base": label_base,
+            "asset": asset, "icon": icon,
         })
     parts.append("</g>")
 
-    # links / connectors: preserve geometry verbatim, unify stroke only
+    # Links/connectors retain their geometry, arrow references and any original
+    # transform. The group applies the same canvas mapping as the node bodies.
     if fig.get("links"):
-        parts.append('<g class="links">')
+        parts.append('<g class="links" transform="%s">' % _esc(geom_transform))
         for ln in fig["links"]:
             kind = ln["kind"]
             attrs = dict(ln["attrs"])
-            attrs.pop("stroke", None)
-            attrs.pop("stroke-width", None)
-            attrs.pop("fill", None)
-            attrs.pop("style", None)
+            original_fill = str(attrs.get("fill", "none")).strip()
+            for paint_attr in ("stroke", "stroke-width", "fill", "style", "vector-effect", "transform"):
+                attrs.pop(paint_attr, None)
             attr_str = " ".join('%s="%s"' % (k, _esc(v)) for k, v in attrs.items()
                                 if v is not None)
-            if kind == "line":
-                parts.append('<line %s fill="none" stroke="%s" stroke-width="%s"/>'
-                             % (attr_str, ink, sw))
-            elif kind in ("polyline", "polygon"):
-                parts.append('<%s %s fill="none" stroke="%s" stroke-width="%s"/>'
-                             % (kind, attr_str, ink, sw))
-            else:
-                parts.append('<path %s fill="none" stroke="%s" stroke-width="%s"/>'
-                             % (attr_str, ink, sw))
+            if ln.get("transform") is not None:
+                attr_str += ' transform="matrix(%s)"' % " ".join(
+                    str(v) for v in ln["transform"])
+            fill_value = "none" if kind == "line" or original_fill in ("", "none") else ink
+            parts.append('<%s %s fill="%s" stroke="%s" stroke-width="%s" '
+                         'vector-effect="non-scaling-stroke"/>'
+                         % (kind, attr_str, fill_value, ink, sw))
         parts.append("</g>")
 
     # extra (unclassified) texts: preserve content + position, unify font
@@ -852,15 +918,31 @@ def render_figure(fig, style, icons, object_type_colors):
         parts.append('<g class="annotations">')
         for t in fig["extra_texts"]:
             anchor = t.get("text_anchor") or "start"
+            tx = float(t["x"]) * geom_scale + geom_ox
+            ty = float(t["y"]) * geom_scale + geom_oy
             parts.append('<text class="annotation" x="%s" y="%s" text-anchor="%s" '
                          'font-family="%s" font-size="%s" fill="%s">%s</text>'
-                         % (t["x"], t["y"], anchor, family, fs_caption, ink,
+                         % (tx, ty, anchor, family, fs_caption, ink,
                             _esc(t["text"])))
         parts.append("</g>")
 
-    # footer: legend (all series types) + caption
+    # Footer legend: preserve original legend wording, then append any series
+    # types not already named. This keeps both existing_text_preserved and a
+    # consistent cross-figure legend palette true at the same time.
     parts.append('<g class="foot">')
-    legend_types = fig.get("legend_types", [])
+    base_legend = list(fig.get("legend_types", []))
+    base_colors = dict(base_legend)
+    legend_types = []
+    seen_legend = set()
+    for label in fig.get("legend", []):
+        if label and label not in seen_legend:
+            fallback = base_legend[len(legend_types) % len(base_legend)][1] if base_legend else rule
+            legend_types.append((label, base_colors.get(label, fallback)))
+            seen_legend.add(label)
+    for label, color in base_legend:
+        if label not in seen_legend:
+            legend_types.append((label, color))
+            seen_legend.add(label)
     lx = margin
     ly = H - 46
     for lt, lc in legend_types:
@@ -884,7 +966,17 @@ def render_figure(fig, style, icons, object_type_colors):
         "panel": panel, "title": title, "caption": caption,
         "legend": legend_types,
         "nodes": scene_nodes,
-        "text_color": ink,
+        "links": fig.get("links", []),
+        "annotations": [
+            {"x": float(t["x"]) * geom_scale + geom_ox,
+             "y": float(t["y"]) * geom_scale + geom_oy,
+             "text": t["text"], "anchor": t.get("text_anchor") or "start"}
+            for t in fig.get("extra_texts", [])],
+        "geometry": {"scale": geom_scale, "ox": geom_ox, "oy": geom_oy},
+        "font_sizes": {"title": fs_title, "panel": fs_panel, "label": fs_label,
+                       "legend": fs_legend, "caption": fs_caption},
+        "margin": margin,
+        "text_color": ink, "muted": muted,
     }
     return svg, scene
 
@@ -1039,8 +1131,72 @@ def _flatten_path(d, scale=1.0):
     return pts
 
 
+# A tiny 5x7 bitmap alphabet for the dependency-free preview. The SVG always
+# retains exact Unicode text; this fallback merely keeps scientific labels and
+# values visible in the PNG when no SVG rendering backend is available.
+_FONT_5X7 = {
+    "A": "01110 10001 10001 11111 10001 10001 10001",
+    "B": "11110 10001 10001 11110 10001 10001 11110",
+    "C": "01111 10000 10000 10000 10000 10000 01111",
+    "D": "11110 10001 10001 10001 10001 10001 11110",
+    "E": "11111 10000 10000 11110 10000 10000 11111",
+    "F": "11111 10000 10000 11110 10000 10000 10000",
+    "G": "01111 10000 10000 10111 10001 10001 01111",
+    "H": "10001 10001 10001 11111 10001 10001 10001",
+    "I": "11111 00100 00100 00100 00100 00100 11111",
+    "J": "00111 00010 00010 00010 10010 10010 01100",
+    "K": "10001 10010 10100 11000 10100 10010 10001",
+    "L": "10000 10000 10000 10000 10000 10000 11111",
+    "M": "10001 11011 10101 10101 10001 10001 10001",
+    "N": "10001 11001 10101 10011 10001 10001 10001",
+    "O": "01110 10001 10001 10001 10001 10001 01110",
+    "P": "11110 10001 10001 11110 10000 10000 10000",
+    "Q": "01110 10001 10001 10001 10101 10010 01101",
+    "R": "11110 10001 10001 11110 10100 10010 10001",
+    "S": "01111 10000 10000 01110 00001 00001 11110",
+    "T": "11111 00100 00100 00100 00100 00100 00100",
+    "U": "10001 10001 10001 10001 10001 10001 01110",
+    "V": "10001 10001 10001 10001 10001 01010 00100",
+    "W": "10001 10001 10001 10101 10101 11011 10001",
+    "X": "10001 10001 01010 00100 01010 10001 10001",
+    "Y": "10001 10001 01010 00100 00100 00100 00100",
+    "Z": "11111 00001 00010 00100 01000 10000 11111",
+    "0": "01110 10001 10011 10101 11001 10001 01110",
+    "1": "00100 01100 00100 00100 00100 00100 01110",
+    "2": "01110 10001 00001 00010 00100 01000 11111",
+    "3": "11110 00001 00001 01110 00001 00001 11110",
+    "4": "00010 00110 01010 10010 11111 00010 00010",
+    "5": "11111 10000 10000 11110 00001 00001 11110",
+    "6": "01110 10000 10000 11110 10001 10001 01110",
+    "7": "11111 00001 00010 00100 01000 01000 01000",
+    "8": "01110 10001 10001 01110 10001 10001 01110",
+    "9": "01110 10001 10001 01111 00001 00001 01110",
+    " ": "00000 00000 00000 00000 00000 00000 00000",
+    ".": "00000 00000 00000 00000 00000 00110 00110",
+    ",": "00000 00000 00000 00000 00110 00110 00100",
+    ":": "00000 00110 00110 00000 00110 00110 00000",
+    ";": "00000 00110 00110 00000 00110 00110 00100",
+    "-": "00000 00000 00000 11111 00000 00000 00000",
+    "+": "00000 00100 00100 11111 00100 00100 00000",
+    "=": "00000 00000 11111 00000 11111 00000 00000",
+    "/": "00001 00010 00010 00100 01000 01000 10000",
+    "(": "00010 00100 01000 01000 01000 00100 00010",
+    ")": "01000 00100 00010 00010 00010 00100 01000",
+    "[": "01110 01000 01000 01000 01000 01000 01110",
+    "]": "01110 00010 00010 00010 00010 00010 01110",
+    "%": "11001 11010 00010 00100 01000 01011 10011",
+    "°": "01100 10010 01100 00000 00000 00000 00000",
+    "_": "00000 00000 00000 00000 00000 00000 11111",
+    "?": "01110 10001 00001 00010 00100 00000 00100",
+    "!": "00100 00100 00100 00100 00100 00000 00100",
+    "*": "00000 10101 01110 11111 01110 10101 00000",
+    "<": "00010 00100 01000 10000 01000 00100 00010",
+    ">": "01000 00100 00010 00001 00010 00100 01000",
+}
+
+
 class Raster:
-    """Tiny supersampled rasterizer for the shapes we emit."""
+    """Tiny supersampled rasterizer for the shapes and labels we emit."""
 
     def __init__(self, W, H, scale=3):
         self.W = int(W)
@@ -1063,6 +1219,26 @@ class Raster:
         self.fill_rect(x, y + h - width, w, width, rgb)
         self.fill_rect(x, y, width, h, rgb)
         self.fill_rect(x + w - width, y, width, h, rgb)
+
+    def text(self, x, baseline_y, value, rgb, font_size=11, anchor="start"):
+        """Draw a readable 5x7 preview label on an SVG text baseline."""
+        value = str(value or "")
+        if not value:
+            return
+        unit = max(0.35, float(font_size) / 7.0)
+        width = max(1, len(value) * 6 - 1) * unit
+        if anchor == "middle":
+            x -= width / 2.0
+        elif anchor == "end":
+            x -= width
+        top = baseline_y - 7 * unit
+        for index, char in enumerate(value):
+            glyph = _FONT_5X7.get(char.upper(), _FONT_5X7.get(char, _FONT_5X7["?"]))
+            for row, bits in enumerate(glyph.split()):
+                for col, bit in enumerate(bits):
+                    if bit == "1":
+                        self.fill_rect(x + (index * 6 + col) * unit,
+                                       top + row * unit, unit, unit, rgb)
 
     def fill_circle(self, cx, cy, r, rgb):
         cx *= self.scale; cy *= self.scale; r *= self.scale
@@ -1110,6 +1286,45 @@ def rasterize_scene(scene, out_path):
         rst = Raster(scene["W"], scene["H"])
         bg = _hex_to_rgb(scene.get("background", "#ffffff"))
         rst.fill_rect(0, 0, scene["W"], scene["H"], bg)
+        ink = _hex_to_rgb(scene.get("text_color", "#1c1c1c"))
+        muted = _hex_to_rgb(scene.get("muted", "#5a5a5a"))
+        fonts = scene.get("font_sizes", {})
+
+        # Connectors first, so object bodies occlude their endpoints as in SVG.
+        geometry = scene.get("geometry", {"scale": 1.0, "ox": 0.0, "oy": 0.0})
+        gs, gox, goy = geometry["scale"], geometry["ox"], geometry["oy"]
+        for link in scene.get("links", []):
+            attrs = link.get("attrs", {})
+            kind = link.get("kind")
+            paths = []
+            if kind == "line":
+                paths = [[(parse_len(attrs.get("x1"), 0), parse_len(attrs.get("y1"), 0)),
+                          (parse_len(attrs.get("x2"), 0), parse_len(attrs.get("y2"), 0))]]
+            elif kind in ("polyline", "polygon"):
+                nums = [parse_len(v, 0) for v in re.split(
+                    r"[,\s]+", str(attrs.get("points", "")).strip()) if v]
+                pts = list(zip(nums[0::2], nums[1::2]))
+                if kind == "polygon" and pts:
+                    pts.append(pts[0])
+                paths = [pts]
+            else:
+                paths = _flatten_path(attrs.get("d", ""))
+            for points in paths:
+                if link.get("transform") is not None:
+                    points = [_apply_matrix(link["transform"], point) for point in points]
+                mapped = [(x * gs + gox, y * gs + goy) for x, y in points]
+                if len(mapped) >= 2:
+                    rst.stroke_polyline(mapped, ink, 1.4)
+                    if attrs.get("marker-end"):
+                        (x0, y0), (x1, y1) = mapped[-2], mapped[-1]
+                        angle = math.atan2(y1 - y0, x1 - x0)
+                        length = 7.0
+                        arrow = [(x1 - length * math.cos(angle - 0.55),
+                                  y1 - length * math.sin(angle - 0.55)), (x1, y1),
+                                 (x1 - length * math.cos(angle + 0.55),
+                                  y1 - length * math.sin(angle + 0.55))]
+                        rst.stroke_polyline(arrow, ink, 1.4)
+
         for nd in scene["nodes"]:
             fill = _hex_to_rgb(nd["fill"])
             stroke = _hex_to_rgb(nd["stroke"])
@@ -1149,12 +1364,32 @@ def rasterize_scene(scene, out_path):
                             scaled = [(ox + px * scale, oy + py * scale) for px, py in sub]
                             if len(scaled) >= 2:
                                 rst.stroke_polyline(scaled, stroke, 1.2 * scale)
-        # legend swatches
+            labels = nd.get("labels") or ([nd.get("label")] if nd.get("label") else [])
+            fs_label = float(fonts.get("label", 11))
+            for li, label in enumerate(labels):
+                if label:
+                    rst.text(nd["x"] + nd["w"] / 2,
+                             nd["y"] + nd["h"] * float(nd.get("label_base", 0.82)) + li * fs_label * 1.25,
+                             label, ink, fs_label, "middle")
+
+        # Header, annotations and footer are drawn last so labels remain legible.
+        margin = float(scene.get("margin", 34))
+        rst.text(margin, 34, scene.get("panel", ""), ink,
+                 float(fonts.get("panel", 13)), "start")
+        rst.text(scene["W"] / 2, 34, scene.get("title", ""), ink,
+                 float(fonts.get("title", 15)), "middle")
+        for annotation in scene.get("annotations", []):
+            rst.text(annotation["x"], annotation["y"], annotation["text"], ink,
+                     float(fonts.get("caption", 9)), annotation.get("anchor", "start"))
         ly = scene["H"] - 46
-        lx = 34.0
+        lx = margin
         for _label, lc in scene["legend"]:
             rst.fill_rect(lx, ly, 9, 9, _hex_to_rgb(lc))
+            rst.text(lx + 14, ly + 9, _label, muted,
+                     float(fonts.get("legend", 9.5)), "start")
             lx += 14 + 6 * len(str(_label)) + 22
+        rst.text(scene["W"] / 2, scene["H"] - 12, scene.get("caption", ""), muted,
+                 float(fonts.get("caption", 9)), "middle")
         png = rst.to_png_bytes()
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         with open(out_path, "wb") as fh:
@@ -1228,6 +1463,33 @@ def _item_path(item):
     return ""
 
 
+def _asset_stem(value):
+    """Canonical icon id for a filename, path, or already-normalized stem."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    base = os.path.basename(text.replace("\\", "/"))
+    return os.path.splitext(base)[0] if base.lower().endswith(".svg") else base
+
+
+def _stored_icon(stem, raw):
+    """Normalize an icon embedded in a previous style_spec for rendering."""
+    if not isinstance(raw, dict):
+        return None
+    viewbox = raw.get("viewbox", raw.get("viewBox"))
+    if isinstance(viewbox, str):
+        viewbox = [parse_len(p, 0) for p in re.split(r"[,\s]+", viewbox.strip()) if p]
+    if not isinstance(viewbox, (list, tuple)) or len(viewbox) != 4:
+        return None
+    shapes = raw.get("shapes")
+    if not isinstance(shapes, list):
+        return None
+    return {"id": stem, "viewbox": [float(v) for v in viewbox],
+            "shapes": [dict(s) for s in shapes if isinstance(s, dict)],
+            "sha256": raw.get("source_sha256", raw.get("sha256", "")),
+            "source": raw.get("source", "style_spec")}
+
+
 def ingest(input_dir):
     """Read /input into a case model. Never raises; records problems instead."""
     report = {"input_dir": input_dir, "looked_in": [], "files": {}, "problems": []}
@@ -1249,44 +1511,58 @@ def ingest(input_dir):
         report["problems"].append("case.json not found")
     report["case_path"] = case_path
 
-    # inventory task.md (record path + sha256 + length, never guess content)
-    task_md = None
-    for _tn in ("task.md", "task.txt", "README.md"):
-        _tp = os.path.join(input_dir, _tn)
-        if os.path.isfile(_tp):
+    # Inventory task.md as evidence. Its prose is not silently translated into
+    # scientific edits; machine-readable requirements remain in case.json.
+    task_info = None
+    for task_name in ("task.md", "task.txt"):
+        task_path = os.path.join(input_dir, task_name)
+        if os.path.isfile(task_path):
             try:
-                _txt = read_text_file(_tp)
-                task_md = {"path": _tp, "chars": len(_txt), "sha256": sha256_file(_tp)}
-            except Exception:
-                task_md = {"path": _tp, "error": "unreadable"}
+                task_text = read_text_file(task_path)
+                task_info = {"path": task_path, "chars": len(task_text),
+                             "sha256": sha256_file(task_path)}
+            except Exception as exc:
+                task_info = {"path": task_path, "error": str(exc)}
             break
-    report["task"] = task_md
+    report["task"] = task_info
+
+    def case_value(names, default=None):
+        for name in names:
+            value = case.get(name)
+            if value is not None and value != "":
+                return value
+        return default
 
     case_id = str(case.get("case_id", "") or "")
-    figures = case.get("figures") or []
+    figures = case_value(("figures", "figure_files"), [])
     if isinstance(figures, str):
         figures = [figures]
-    # normalize figures entries (may be str filenames or {file/name} dicts)
     figures = [_item_path(f) for f in figures]
 
-    assets = case.get("assets") or []
+    assets = case_value(("assets", "asset_files"), [])
     if isinstance(assets, str):
         assets = [assets]
     assets = [_item_path(a) for a in assets]
 
-    asset_count = case.get("asset_count", None)
-    if asset_count is None:
-        asset_count = case.get("assets_count", None)
+    asset_count = case_value(("asset_count", "assets_count"), None)
     if asset_count is not None:
         try:
             asset_count = int(asset_count)
         except (TypeError, ValueError):
+            report["problems"].append("asset_count is not an integer: %r" % asset_count)
             asset_count = None
 
-    preserve = case.get("preserve") or []
-    output_contract = case.get("output_contract") or []
-    style_ref = case.get("style") or case.get("style_file") or case.get("style_spec")
-    objects_declared = case.get("objects") or []
+    preserve = case_value(("preserve", "must_preserve"), [])
+    output_contract = case_value(("output_contract", "output_fields", "outputs"), [])
+    style_ref = case_value(("style", "style_file", "style_spec"), None)
+    objects_declared = case_value(("objects", "object_plan"), [])
+    normalized_objects = []
+    for obj in objects_declared:
+        if isinstance(obj, dict):
+            obj = obj.get("node_id") or obj.get("id") or obj.get("object_id") or ""
+        if obj:
+            normalized_objects.append(str(obj))
+    objects_declared = normalized_objects
 
     # locate style doc
     style_doc = None
@@ -1396,7 +1672,68 @@ def ingest(input_dir):
                                 "usable": False})
             report["problems"].append("asset missing: %s" % a)
 
-    # object_type -> color
+    # Merge icons embedded in a previous style_spec. Actual asset files supplied
+    # by the new case take precedence; embedded definitions make reuse possible
+    # even when the old asset files are not copied into the new input directory.
+    embedded_icons = (style_doc or {}).get("icons", {})
+    if isinstance(embedded_icons, dict):
+        for stem, raw in embedded_icons.items():
+            canonical = _asset_stem(stem)
+            icon = _stored_icon(canonical, raw)
+            if icon is not None and canonical not in icons:
+                icons[canonical] = icon
+                asset_files.append({"file": canonical + ".svg", "stem": canonical,
+                                    "path": "", "sha256": icon.get("sha256", ""),
+                                    "usable": True, "embedded": True})
+
+    # Resolve every alias in one place: explicit node attributes first, then the
+    # case/asset mapping by node id, label, and object type. Both "file -> icon"
+    # and "object label -> file" mappings are supported.
+    aliases = {}
+    for source in ((style_doc or {}).get("asset_icons", {}), asset_map):
+        if isinstance(source, dict):
+            for key, value in source.items():
+                if isinstance(value, str) and value.strip():
+                    aliases[str(key)] = value.strip()
+    for item in asset_files:
+        aliases[item["file"]] = item["stem"]
+        aliases[item["stem"]] = item["stem"]
+    lower_aliases = {k.lower(): v for k, v in aliases.items()}
+
+    def resolve_asset(value, _seen=None):
+        value = str(value or "").strip()
+        if not value:
+            return ""
+        seen = set(_seen or ())
+        if value in seen:
+            return _asset_stem(value)
+        seen.add(value)
+        stem = _asset_stem(value)
+        if stem in icons:
+            return stem
+        target = aliases.get(value) or lower_aliases.get(value.lower())
+        if target is None and stem != value:
+            target = aliases.get(stem) or lower_aliases.get(stem.lower())
+        if target is not None and str(target).strip() != value:
+            return resolve_asset(target, seen)
+        return stem
+
+    for fig in parsed_figures:
+        for nd in fig.get("nodes", []):
+            explicit = nd.get("asset", "") or ""
+            if explicit:
+                nd["asset"] = resolve_asset(explicit)
+                continue
+            for candidate in (nd.get("node_id", ""), nd.get("label", ""),
+                              (nd.get("label", "") + ".svg") if nd.get("label") else "",
+                              nd.get("object_type", "")):
+                resolved = resolve_asset(candidate)
+                if resolved in icons:
+                    nd["asset"] = resolved
+                    break
+
+    # object_type -> colour. Preserve the full declared map, including types not
+    # present in the newly added figure, then allocate all new types together.
     all_types = []
     for fig in parsed_figures:
         for nd in fig.get("nodes", []):
@@ -1405,25 +1742,15 @@ def ingest(input_dir):
                 all_types.append(t)
     palette_colors = (style_doc or {}).get("palette", {}).get("colors", [])
     declared_colors = (style_doc or {}).get("object_type_colors", None)
-    if isinstance(declared_colors, dict) and declared_colors:
-        object_type_colors = {t: color_key(declared_colors.get(t)) or declared_colors.get(t)
-                              for t in all_types if declared_colors.get(t)}
-        for t in all_types:
-            if t not in object_type_colors:
-                object_type_colors[t] = assign_object_type_colors([t], palette_colors)[t]
-    else:
-        object_type_colors = assign_object_type_colors(all_types, palette_colors)
-
-    # normalize asset stems (from asset_map filename->stem and bare stems)
-    known_stems = {a["stem"] for a in asset_files}
-    for fig in parsed_figures:
-        for nd in fig.get("nodes", []):
-            a = nd.get("asset", "") or ""
-            if a:
-                # asset may be a filename; normalize to stem
-                if a.endswith(".svg"):
-                    a = os.path.splitext(a)[0]
-                nd["asset"] = a
+    object_type_colors = {}
+    if isinstance(declared_colors, dict):
+        for t, value in declared_colors.items():
+            canonical = color_key(value)
+            if canonical:
+                object_type_colors[str(t)] = canonical
+    new_types = [t for t in all_types if t not in object_type_colors]
+    object_type_colors.update(assign_object_type_colors(
+        new_types, palette_colors, initial_used=object_type_colors.values()))
 
     # legend types: all series types (for cross-figure palette consistency)
     for fig in parsed_figures:
@@ -1434,6 +1761,7 @@ def ingest(input_dir):
         "case_id": case_id,
         "figures": parsed_figures,
         "assets": asset_files,
+        "assets_declared": list(assets),
         "asset_count": asset_count,
         "asset_map_input": asset_map,
         "preserve": preserve,

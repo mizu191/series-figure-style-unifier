@@ -44,14 +44,15 @@ python3 "$RUNPY" --input /input --work /app/work --out /app/output
 **第 2 步：两项必查。**
 
 ```bash
-# 1) result.json 必须存在且含 case_id + output_contract 全部字段
-python3 -c "import json;r=json.load(open('/app/output/result.json',encoding='utf-8'));c=json.load(open('/input/case.json',encoding='utf-8'));print('case_id=',r.get('case_id'),'contract_ok=',all(k in r for k in c.get('output_contract',[])))"
+# 1) result.json 必须存在、含 case_id + output_contract 全部字段，且没有合同缺口
+python3 -c "import json;r=json.load(open('/app/output/result.json',encoding='utf-8'));c=json.load(open('/input/case.json',encoding='utf-8'));print('case_id=',r.get('case_id'),'contract_ok=',all(k in r for k in c.get('output_contract',[])),'result_status=',r.get('status'),'gaps=',r.get('contract_gaps',[]))"
 
 # 2) 校验状态必须 ok（blocked/partial 不要直接交付，见 Failure modes 修完再交）
 python3 -c "import json;v=json.load(open('/app/output/verification.json',encoding='utf-8'));print('status=',v['status'],'failed_hard=',v.get('failed_hard'))"
 ```
 
-`verification.status == 'ok'` 时直接交付 `/app/output` 全部文件。
+只有 `verification.status == 'ok'` **且** `result.status == 'ok'` 时才交付 `/app/output` 全部文件；
+`result.contract_gaps` 非空说明有未满足的必填字段，不能把仅文件存在误报成完成。
 
 **第 3 步（脚本缺失/不可运行的兜底）。** 若 `run.py` 确实找不到或 `python3` 不可用，
 不要编造产物。手动按下面的最小规则产出，并如实记录"走的是手动兜底"：
@@ -88,6 +89,16 @@ python3 -c "import json;v=json.load(open('/app/output/verification.json',encodin
 `data-object-type` 的判为图稿；被 `assets` / `assets_map.json` 键点名的判为素材；
 分不清的两边都记，不静默二选一。
 
+**素材解析顺序**：节点显式 `data-asset-id` 优先；缺省时按 `node_id`、`label`、`object_type`
+查 `assets_map.json` 与上一轮 `asset_icons`。文件名、路径与去扩展名统一为 canonical icon id。
+只有输出 SVG 中真实存在 `<use href="#icon-…">` 才计为“素材已使用”；仅写了属性不算。
+指定了不存在的素材会报 `asset_not_mapped`，不拿别的图标顶替。
+
+**跨轮复用**：把上一轮 `style_spec.json` 作为新案例的 `style`。其中嵌入的 `icons`、
+`asset_icons` 和完整 `object_type_colors` 会保留；即使不复制旧素材文件，新增图也可引用旧图标。
+新出现的类型统一从尚未占用的色槽分配，避免多个新类型错误同色。旧图标不计入新案例显式声明的
+素材数量，新案例只核对自己 `assets`/`asset_count` 要求的素材。
+
 ## 输出契约（写入 `/app/output`）
 
 | 文件 | 内容 |
@@ -100,8 +111,16 @@ python3 -c "import json;v=json.load(open('/app/output/verification.json',encodin
 | `result.json` | `case_id` + `output_contract` 全部字段镜像到根层 + `status` + `output_files` |
 | `report.md` | 人读交付说明 |
 
+渲染保留每个节点的原始形状和相对尺寸，不强制改成统一矩形；统一的是配色、字体、线宽、
+图标与画布规则。横版、竖版、方形各自保持朝向。源画布与目标画布不同时，节点、连线、箭头和
+注释共用同一仿射变换，避免对象越界；只有无法测量位置的节点才进入二维回退网格。
+`defs/marker` 与 `marker-end/start` 引用一起保留，原图例、多个标题/图注及独立科学图形不丢弃。
+
 `result.json` 的字段**完全由 `case.json` 的 `output_contract` 决定**（不是写死五个键）。
-给不出内容的字段置 `null` 并说明原因，此时 `status` 如实降为 `partial`，不假装配齐。
+`figures/style_spec/asset_map/verification` 的常见同义名映射到实际产物；`report` 指向 `report.md`，
+`limitations` 给出真实限制列表。给不出内容的字段置 `null`、记入 `contract_gaps`，并把
+`result.status` 如实降为 `partial`，不假装配齐。每张图的 `node_count_after` 从落盘 SVG 重读，
+`conserved` 由节点数与保留项检查共同决定，不写死为真。
 
 ## 校验脚本内置的检查（都从落盘产物反抽，不是声明）
 
@@ -109,8 +128,8 @@ python3 -c "import json;v=json.load(open('/app/output/verification.json',encodin
 - 跨图一致：`palette_consistent`、`type_colour_consistent`、`font_sizes_consistent`、
   `font_family_consistent`、`stroke_widths_consistent`、`canvas_consistent`、
   `figure_matches_style_spec`
-- 对象与素材：`objects_match_plan`、`asset_count_matches_declared`、`every_asset_used`、
-  `asset_mapping_reusable`
+- 对象与素材：`objects_match_plan`、`asset_not_mapped`、`asset_count_matches_declared`、
+  `every_asset_used`、`asset_mapping_reusable`；没有任何可读图稿时 `no_figures` 为硬伤
 - 保留项：`invariants_preserved`、`existing_text_preserved`、`measures_preserved`、
   `object_count_changed`、`orientation_changed`
 
@@ -124,7 +143,9 @@ python3 -c "import json;v=json.load(open('/app/output/verification.json',encodin
 |---|---|
 | `case.json` 读不到 | 确认传的是 `/input`；脚本会在 `input_report.problems` 点名。不要硬编码路径 |
 | 某张图 `unreadable`（verification 里 `figure_unreadable`） | 确认该 SVG 是合法 XML 且根是 `<svg>`；脚本不静默跳过，修输入或如实记限制 |
-| `asset_count_mismatch`（硬伤） | 案例声明 N、可用 M、用了 K，三处不一致。`measured` 里点名缺了/多了哪个文件 |
+| `asset_not_mapped`（硬伤） | 对象指定了不可用素材；补齐素材或映射，不用其他图标顶替 |
+| `asset_count_matches_declared`（硬伤） | 案例声明 N、可用 M、真实引用 K，三处不一致。`measured` 给出 N/M/K；素材未真实生成 `<use>` 也算未使用 |
+| `no_figures`（硬伤） | 没有可读图稿，检查 `/input` 路径与 `figures`/`figure_files`，不要交付空结果 |
 | `type_colour_inconsistent`（硬伤） | 同类对象跨图不同色。根因通常是手改了单张 SVG；回到 `run.py` 重画，不要单独修一张 |
 | `text_lost_or_altered`（硬伤） | 原有文字被删/改写。逐字比对，不能只"意思对" |
 | `object_count_changed` / `orientation_changed`（硬伤） | 对象数或画布方向变了；回到 `run.py` 重画，不要删节点腾地方 |
@@ -136,5 +157,7 @@ python3 -c "import json;v=json.load(open('/app/output/verification.json',encodin
 - **不用扩散/生图模型来"保持一致性"**：一致性靠配置 + 确定性渲染，不靠模型发挥。
 - **不处理位图/PDF 输入**：图稿必须是 SVG（本包要读几何与文字层）。`.png`/`.pdf` 如实记入限制，不假装读到。
 - **不生成科学内容**：不推断对象、不补数据、不换算单位、不翻译术语（`terms.csv` 只记文件清单，不套用到图上）。
-- **不做像素级保真**：内置 PNG 栅格化器是降级实现，用于像素存在性与主色反抽，不作逐像素真值。
+- **不做像素级保真**：无 cairosvg 时使用内置 5×7 点阵文字与简化几何生成 PNG 预览；ASCII 标签、
+  数值、连线和箭头可见，非 ASCII 字符在预览中可能退化为占位符，精确 Unicode 与完整图形始终以
+  可编辑 SVG 为准。该预览用于可见性与主色核对，不作逐像素真值。
 - **不判领域对错**：不说"这个对象该不该出现"，只保证图上元素与输入一一对应、样式统一、保留项未被改动。

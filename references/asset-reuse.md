@@ -5,14 +5,14 @@
 
 ## 素材怎么被认出来
 
-`svgkit.ingest()` 把输入里的每个 `.svg` 分成图稿或素材，判据按优先级：
+`svgkit.ingest()` 以案例清单为准定位图稿与素材：
 
-1. `case.json` 的 `figures` / `assets` 列表里点名的路径
-2. `assets_map.json`（或 `*map*.json`）的键
-3. `<g class="node node-<type>">` 或 `data-object-type` 的有无——有就是图稿
-4. 都没有时按内容规模：元素多的判图稿，少的判素材
+1. `case.json` 的 `figures` / `figure_files` 指定图稿，`assets` / `asset_files` 指定素材；
+2. 按 `/input` 下相对路径、文件名与同 stem 递归查找，读不到会点名，不猜成另一份文件；
+3. `assets_map.json`（或 `*map*.json`）提供对象/文件名到 canonical icon id 的映射；
+4. 上一轮 `style_spec.icons` 作为嵌入图标库复用，新案例实际提供的同名素材文件优先。
 
-分不清的一律两边都记，不静默二选一。
+未被 `figures` 指定的 SVG 不会被擅自当成图稿；没有可读图稿时 `no_figures` 为硬伤。
 
 ## 素材怎么进样式单
 
@@ -36,7 +36,7 @@
 | 案例要求几个 | `case.json` 的 `asset_count` |
 | 实际给到几个 | 素材目录里被认出来的 SVG 文件数 |
 | 实际可用几个 | 其中几何能读出来的（`usable: true`） |
-| 计划用了几个 | 图里真的引用了的素材 |
+| 实际用了几个 | 输出 SVG 里真实存在 `<use href="#icon-…">` 的去重素材数；仅写 `data-asset-id` 不算 |
 
 要求数 ≠ 可用数 → `asset_count_mismatch`；有素材没被用上 → `asset_usage_mismatch`；
 案例没声明数量 → **skip**，不记 pass。
@@ -65,12 +65,13 @@
                  "incubator.svg": "incubator", "incubator": "incubator"}}
 ```
 
-下一张图只要：① 把素材文件放进新案例的素材目录；② 保持 `asset_icons` 的键不变；
-③ 给新图对象指定 `data-asset-id`。渲染器就会用同一个图标，不需要重新解析参考图。
+下一张图把上一轮完整 `style_spec.json` 作为 `style`，并保持对象的 `data-asset-id` 或映射键不变即可。
+`style_spec.icons` 已内嵌几何，旧素材文件存在时优先读取，不存在时也能复用同一图标；旧
+`asset_icons`、休眠类型及类型色映射不会因新增图而被清空。
 
 ## 当前实现的限制（不假装）
 
 - **只认 SVG 素材**。位图素材（`.png`/`.jpg`）不读、不引用、不假装用过，遇到如实记入限制。
-- **素材内部渐变会压平**为首色；滤镜/图案/蒙版不被复制，逐项记入 `unsupported`。
-- **内置 PNG 栅格化器是降级实现**（曲线展平、无字体引擎），用于像素存在性与主色反抽，
-  不作逐像素真值。
+- **素材内部渐变会压平**为首色；滤镜/图案/蒙版不复制，不把这类简化说成完整复现。
+- **内置 PNG 栅格化器是降级实现**：曲线展平，文字使用 5×7 点阵字体；ASCII 标签、数值、连线
+  与箭头可见，非 ASCII 字符可能退化为占位符。精确内容以 SVG 为准，预览不作逐像素真值。
